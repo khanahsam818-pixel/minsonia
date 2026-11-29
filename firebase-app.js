@@ -601,7 +601,11 @@ function renderAuthBar() {
     var chip = $('user-chip-name');
     if (chip) chip.textContent = name + uname;
     var av = $('user-chip-avatar');
-    if (av) av.textContent = (name || '?').trim().charAt(0).toUpperCase();
+    if (av) {
+      var photo = (currentProfile && currentProfile.photoURL) || (me && me.photoURL) || '';
+      if (photo) av.innerHTML = '<img src="' + esc(photo) + '" alt="" onerror="this.remove()">';
+      else av.textContent = (name || '?').trim().charAt(0).toUpperCase();
+    }
   } else {
     setAuthBarState('signed-out');
   }
@@ -761,7 +765,7 @@ function onAuthChanged(user) {
     loadMyProfile(user.uid).then(function (prof) {
       if (prof) {
         currentProfile = prof;
-        FB.user = { uid: user.uid, email: user.email || '', displayName: prof.displayName, username: prof.username };
+        FB.user = { uid: user.uid, email: user.email || '', displayName: prof.displayName, username: prof.username, photoURL: prof.photoURL || user.photoURL || '' };
         renderAuthBar();
         prefillNameFromProfile();
         startListeners();

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>MinSonia — Doston ke Voice Rooms</title>
+<meta name="description" content="MinSonia: doston aur community ke liye saaf voice rooms. No strangers, no coins, no payments — sirf apne log.">
+<link rel="stylesheet" href="style.css">
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="firebase-config.js"></script>
+<script src="utils.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="logo"><span class="logo-mark"></span> MinSonia</div>
+  <div class="tagline">Doston ke voice rooms — saaf, muft, bina coins</div>
+  <div class="auth-bar">
+    <span id="auth-bar-signed-out"><button id="btn-show-login" class="btn small ghost">Login / Sign Up</button></span>
+    <span id="auth-bar-signed-in" class="hidden">
+      <span class="user-chip"><span id="user-chip-avatar" class="chip-avatar">?</span><span id="user-chip-name">—</span></span>
+      <button id="btn-logout" class="btn small ghost">Logout</button>
+    </span>
+  </div>
+  <p id="firebase-setup-notice" class="setup-notice hidden">Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.</p>
+</header>
+
+<nav class="tabs" aria-label="Sections">
+  <button id="tab-rooms" class="tab active">Rooms</button>
+  <button id="tab-friends" class="tab">Dost <span id="friends-badge" class="count-badge hidden">0</span></button>
+  <button id="tab-chat" class="tab">Chat</button>
+</nav>
+
+<main>
+  <!-- ============ LANDING SCREEN (Rooms) ============ -->
+  <section id="screen-landing" class="screen">
+    <h1>MinSonia mein khush amdeed</h1>
+    <p class="intro">Apna room banao, link doston ko bhejo, aur baat karo — jaise minsonia mein baithe hon. Koi stranger nahi, koi coins nahi, koi payment nahi.</p>
+
+    <p class="needs-firebase hidden hint center">Accounts aur doston ke liye Firebase setup chahiye — jab tak setup nahi hota, guest rooms use karo (neeche).</p>
+
+    <div class="cards">
+      <div class="card">
+        <h2>Room Banao</h2>
+        <label for="create-name">Tumhara naam</label>
+        <input id="create-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
+        <label for="create-topic">Room ka topic</label>
+        <input id="create-topic" type="text" maxlength="48" placeholder="e.g. Shaam ki chai aur gupshup" autocomplete="off">
+        <button id="btn-create" class="btn primary">Room Banao</button>
+      </div>
+
+      <div class="card">
+        <h2>Room Join Karo</h2>
+        <label for="join-name">Tumhara naam</label>
+        <input id="join-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
+        <label for="join-code">Room code</label>
+        <input id="join-code" type="text" maxlength="16" placeholder="e.g. MEHFIL-1234" autocomplete="off" autocapitalize="characters">
+        <button id="btn-join" class="btn primary">Join Karo</button>
+        <p class="hint">Link se aaye ho? Code khud bhar gaya hoga — bas naam likho aur Join Karo dabao.</p>
+      </div>
+    </div>
+
+    <p id="landing-status" class="status" role="status"></p>
+
+    <div class="how">
+      <h2>Kaise kaam karta hai?</h2>
+      <ol>
+        <li><strong>Room banao</strong> — topic likho, room ban gaya.</li>
+        <li><strong>Link share karo</strong> — WhatsApp par doston ko bhejo. Sirf wohi join kar sakta hai jiske paas link ho.</li>
+        <li><strong>Baat karo</strong> — mic se bolo, chat bhi kar sakte ho. Room band karte hi sab khatam — kuch save nahi hota.</li>
+        <li><strong>Login karo</strong> to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute/kick/lock) use kar sakte ho.</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ============ AUTH SCREEN ============ -->
+  <section id="screen-auth" class="screen hidden">
+    <div class="card auth-card">
+      <h2 id="auth-title">Login Karo</h2>
+      <label for="auth-email">Email</label>
+      <input id="auth-email" type="text" maxlength="80" placeholder="tumhara@email.com" autocomplete="email">
+      <label for="auth-password">Password</label>
+      <input id="auth-password" type="password" maxlength="64" placeholder="kam se kam 6 harf" autocomplete="current-password">
+      <div id="signup-fields" class="hidden">
+        <label for="auth-display-name">Tumhara naam</label>
+        <input id="auth-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
+        <label for="auth-username">Username chuno</label>
+        <input id="auth-username" type="text" maxlength="20" placeholder="e.g. ahsam (chhote harf, 3-20)" autocomplete="off">
+        <p class="hint">Username se hi dost tumhe dhoondenge — yehi tumhara invite code bhi hai.</p>
+      </div>
+      <button id="btn-auth-submit" class="btn primary">Login Karo</button>
+      <button id="auth-toggle" class="btn ghost linklike">Naya account banao? Sign up karo</button>
+      <div class="divider">ya</div>
+      <button id="btn-google" class="btn ghost full">Google se Login Karo</button>
+      <div id="google-setup" class="hidden">
+        <p class="hint">Google login ho gaya — ab apna username chuno (ek dafa hi set hoga):</p>
+        <label for="google-display-name">Tumhara naam</label>
+        <input id="google-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
+        <label for="google-username">Username chuno</label>
+        <input id="google-username" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
+        <button id="btn-google-save" class="btn primary">Profile Banao</button>
+      </div>
+      <p id="auth-status" class="status" role="status"></p>
+    </div>
+  </section>
+
+  <!-- ============ FRIENDS SCREEN ============ -->
+  <section id="screen-friends" class="screen hidden">
+    <h1>Dost</h1>
+    <p class="intro">Sirf apne log — username se dhoondo, ya invite link share karo. Koi random discovery nahi.</p>
+
+    <div class="card">
+      <h2>Dost Dhoondo</h2>
+      <label for="friend-search">Username</label>
+      <div class="chat-input-row">
+        <input id="friend-search" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
+        <button id="btn-friend-search" class="btn small">Dhoondo</button>
+      </div>
+      <div id="search-result"></div>
+      <p id="friends-status" class="status" role="status"></p>
+    </div>
+
+    <div class="card">
+      <h2>Tumhara Invite Link</h2>
+      <p class="hint">Ye link doston ko bhejo — kholte hi woh tumhe friend request bhej sakenge. Tumhara invite code: <strong id="my-invite-code">@—</strong></p>
+      <div class="chat-input-row">
+        <input id="my-invite-link" type="text" readonly autocomplete="off">
+        <button id="btn-copy-invite" class="btn small">Copy Karo</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Friend Requests</h2>
+      <div id="incoming-requests"><p class="hint">Koi nayi request nahi hai.</p></div>
+      <h3 class="subhead">Bheji hui requests</h3>
+      <div id="outgoing-requests"><p class="hint">Koi pending request nahi bheji.</p></div>
+    </div>
+
+    <div class="card">
+      <h2>Mere Dost</h2>
+      <div id="friends-list"><p class="hint">Abhi koi dost nahi.</p></div>
+    </div>
+
+    <div class="card">
+      <h2>Blocked Users</h2>
+      <div id="blocked-list"><p class="hint">Koi blocked user nahi.</p></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAT LIST SCREEN ============ -->
+  <section id="screen-chats" class="screen hidden">
+    <h1>Chat</h1>
+    <p class="intro">Sirf doston se private chat — koi stranger yahan nahi aata.</p>
+    <p id="chats-status" class="status" role="status"></p>
+    <div class="card">
+      <div id="chats-list"><p class="hint">Abhi koi chat nahi.</p></div>
+    </div>
+  </section>
+
+  <!-- ============ 1-to-1 CHAT VIEW ============ -->
+  <section id="screen-chat-view" class="screen hidden">
+    <div class="dm-head">
+      <button id="btn-chat-back" class="btn small ghost">← Wapas</button>
+      <h2 id="chat-view-title">Chat</h2>
+    </div>
+    <div class="card">
+      <div id="dm-messages" class="dm-messages"></div>
+      <div class="chat-input-row">
+        <input id="dm-input" type="text" maxlength="1000" placeholder="Message likho…" autocomplete="off">
+        <button id="btn-dm-send" class="btn small">Bhejo</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ROOM SCREEN ============ -->
+  <section id="screen-room" class="screen hidden">
+    <div class="room-head">
+      <div>
+        <h2 id="room-topic">Room</h2>
+        <p class="room-code-line">Code: <strong id="room-code">—</strong> <span id="host-badge" class="badge hidden">Tum host ho</span> <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span></p>
+      </div>
+      <div class="room-head-btns">
+        <button id="btn-lock" class="btn small ghost hidden">Room Lock Karo</button>
+        <button id="btn-copy" class="btn small">Link Copy Karo</button>
+        <button id="btn-leave" class="btn small danger">Leave Karo</button>
+      </div>
+    </div>
+
+    <p id="room-status" class="status" role="status"></p>
+
+    <div id="participants" class="participants" aria-live="polite"></div>
+
+    <div class="controls">
+      <button id="btn-mute" class="btn big">Mic Band Karo</button>
+      <button id="btn-chat-toggle" class="btn big ghost">Chat Dikhao</button>
+    </div>
+
+    <div id="chat-panel" class="chat-panel hidden">
+      <div id="chat-messages" class="chat-messages"></div>
+      <div class="chat-input-row">
+        <input id="chat-input" type="text" maxlength="500" placeholder="Message likho…" autocomplete="off">
+        <button id="btn-send" class="btn small">Bhejo</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ REPORT MODAL ============ -->
+<div id="report-modal" class="modal hidden" role="dialog" aria-label="Report karo">
+  <div class="modal-card">
+    <h2>Report Karo</h2>
+    <p class="hint">Kis ko report kar rahe ho: <strong id="report-target-name">—</strong></p>
+    <label for="report-reason">Wajah chuno</label>
+    <select id="report-reason">
+      <option value="Spam">Spam / baar baar message</option>
+      <option value="Gandi language">Gandi language</option>
+      <option value="Harassment">Harassment / tang karna</option>
+      <option value="Fake profile">Fake profile</option>
+      <option value="Other">Kuch aur</option>
+    </select>
+    <div class="modal-btns">
+      <button id="btn-report-submit" class="btn small danger">Report Bhejo</button>
+      <button id="btn-report-cancel" class="btn small ghost">Cancel</button>
+    </div>
+    <p id="report-status" class="status" role="status"></p>
+  </div>
+</div>
+
+<footer class="foot">
+  <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi.</p>
+</footer>
+
+<script src="app.js"></script>
+<script type="module" src="firebase-app.js"></script>
+</body>
+</html>

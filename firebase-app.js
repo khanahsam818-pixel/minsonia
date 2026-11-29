@@ -47,13 +47,27 @@ function setFriendsStatus(msg) { var el = $('friends-status'); if (el) el.textCo
 function setChatStatus(msg) { var el = $('chats-status'); if (el) el.textContent = msg || ''; }
 
 /* ---------------- Setup notice (config na ho to) --------------------------- */
+/* Auth bar ki 3 states — style.display se chalti hain, sirf CSS .hidden
+   class par bharosa nahi (slow connection par CSS late aaye to dono buttons
+   ek saath dikh sakte hain). States: 'loading' | 'signed-out' | 'signed-in'. */
+function setAuthBarState(state) {
+  var loading = $('auth-bar-loading');
+  var out = $('auth-bar-signed-out');
+  var inn = $('auth-bar-signed-in');
+  if (loading) loading.style.display = (state === 'loading') ? '' : 'none';
+  if (out) out.style.display = (state === 'signed-out') ? '' : 'none';
+  if (inn) inn.style.display = (state === 'signed-in') ? '' : 'none';
+}
+
+/* "Setup baqi hai" sirf tab dikhao jab config check CHAL chuka ho aur FAIL
+   hua ho — check se pehle ya load hote waqt kabhi nahi. */
 function showSetupNotice() {
   var els = document.querySelectorAll('.needs-firebase');
   els.forEach(function (el) { el.classList.remove('hidden'); });
   var notice = $('firebase-setup-notice');
-  if (notice) notice.classList.remove('hidden');
-  var bar = $('auth-bar-signed-out');
-  if (bar) bar.classList.add('hidden');
+  if (notice) notice.style.display = 'block';
+  /* Guest mode: auth bar poori chhupao (koi button nahi, koi loading nahi). */
+  setAuthBarState('none');
   setStatus('Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.');
 }
 
@@ -61,7 +75,23 @@ function hideSetupNotice() {
   var els = document.querySelectorAll('.needs-firebase');
   els.forEach(function (el) { el.classList.add('hidden'); });
   var notice = $('firebase-setup-notice');
-  if (notice) notice.classList.add('hidden');
+  if (notice) notice.style.display = 'none';
+  /* Config theek hai — auth state ka wait karo, loading dikhao. */
+  setAuthBarState('loading');
+}
+
+function showLoadError() {
+  var notice = $('firebase-setup-notice');
+  if (notice) notice.style.display = 'none';
+  var err = $('firebase-load-error');
+  if (err) err.style.display = 'flex';
+  setAuthBarState('none');
+}
+
+function hideLoadError() {
+  var err = $('firebase-load-error');
+  if (err) err.style.display = 'none';
+  setAuthBarState('loading');
 }
 
 /* ---------------- Firebase load (sirf config hone par) --------------------- */
@@ -111,9 +141,21 @@ async function loadFirebase() {
     hideSetupNotice();
     return true;
   } catch (e) {
-    setStatus('Firebase load nahi hua — internet check karo aur page dobara kholo. (' + (e && e.message ? e.message : 'unknown') + ')');
+    /* SDK load nahi hua (slow/offline CDN) — ye SETUP ka masla nahi hai,
+       is liye "Setup baqi hai" kabhi mat dikhao; retry banner dikhao. */
+    hideSetupNotice();
+    showLoadError();
+    setStatus('Firebase load nahi hua — internet slow hai. Dobara Try Karo dabao.');
     return false;
   }
+}
+
+/* Auth listener sirf ek dafa lagao — retry par dobara attach na ho. */
+var authListenerAttached = false;
+function attachAuthListener() {
+  if (authListenerAttached || !F || !fbAuth) return;
+  authListenerAttached = true;
+  F.onAuthStateChanged(fbAuth, onAuthChanged);
 }
 
 /* ---------------- Profiles -------------------------------------------------- */
@@ -504,20 +546,16 @@ function isOnline(uid) {
 
 /* ---------------- UI: auth bar + tabs --------------------------------------- */
 function renderAuthBar() {
-  var signedOut = $('auth-bar-signed-out');
-  var signedIn = $('auth-bar-signed-in');
   var me = fbAuth && fbAuth.currentUser;
-  if (!FB.configured) return;
+  if (!FB.configured) return; /* setup notice / load error apni state chalata hai */
   if (me && currentProfile) {
-    if (signedOut) signedOut.classList.add('hidden');
-    if (signedIn) signedIn.classList.remove('hidden');
+    setAuthBarState('signed-in');
     var chip = $('user-chip-name');
     if (chip) chip.textContent = currentProfile.displayName + ' (@' + currentProfile.username + ')';
     var av = $('user-chip-avatar');
     if (av) av.textContent = (currentProfile.displayName || '?').trim().charAt(0).toUpperCase();
   } else {
-    if (signedOut) signedOut.classList.remove('hidden');
-    if (signedIn) signedIn.classList.add('hidden');
+    setAuthBarState('signed-out');
   }
 }
 
@@ -787,6 +825,14 @@ function friendlyRequestError(e) {
 }
 
 function wireUI() {
+  /* Retry button — Firebase SDK load fail hone par dobara try karo. */
+  var retryBtn = $('btn-retry-firebase');
+  if (retryBtn) retryBtn.addEventListener('click', async function () {
+    hideLoadError();
+    var ok = await loadFirebase();
+    if (ok) attachAuthListener();
+  });
+
   /* Tabs. */
   var tabs = { rooms: 'landing', friends: 'friends', chat: 'chats' };
   Object.keys(tabs).forEach(function (key) {
@@ -986,8 +1032,6 @@ if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', async function () {
     wireUI();
     var ok = await loadFirebase();
-    if (ok && F) {
-      F.onAuthStateChanged(fbAuth, onAuthChanged);
-    }
+    if (ok) attachAuthListener();
   });
 }

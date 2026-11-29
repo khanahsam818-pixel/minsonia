@@ -56,10 +56,10 @@ label:first-of-type { margin-top: 0; }
 <!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
 <!-- ?v=... cache-buster: har deploy par version badhao taaki phone par purani
      cached file na chale (user ko lagta hai fix aaya hi nahi). -->
-<link rel="stylesheet" href="style.css?v=20261129e">
-<script src="peerjs.min.js?v=20261129e" defer></script>
-<script src="firebase-config.js?v=20261129e" defer></script>
-<script src="utils.js?v=20261129e" defer></script>
+<link rel="stylesheet" href="style.css?v=20261130a">
+<script src="peerjs.min.js?v=20261130a" defer></script>
+<script src="firebase-config.js?v=20261130a" defer></script>
+<script src="utils.js?v=20261130a" defer></script>
 </head>
 <body>
 
@@ -303,9 +303,11 @@ label:first-of-type { margin-top: 0; }
 
     <div id="participants" class="participants" aria-live="polite"></div>
 
-    <p id="room-empty-hint" class="hint center hidden">Abhi tum akele ho — <strong>Link Copy Karo</strong> dabao aur doston ko WhatsApp par bhejo.</p>
+    <p id="room-empty-hint" class="hint center hidden">Abhi tum akele ho — <button id="btn-empty-invite" class="link-btn" type="button">Invite dabao</button> aur doston ko WhatsApp par bhejo.</p>
 
     <div id="reaction-toast" class="reaction-toast hidden" aria-live="polite"></div>
+
+    <div id="room-toast" class="room-toast hidden" aria-live="polite"></div>
 
     <div id="chat-panel" class="chat-panel">
       <div id="chat-messages" class="chat-messages"></div>
@@ -336,6 +338,26 @@ label:first-of-type { margin-top: 0; }
   </section>
 </main>
 
+<!-- ============ INVITE SHEET (room link share) ============ -->
+<div id="invite-sheet" class="modal hidden" role="dialog" aria-label="Doston ko invite karo">
+  <div class="modal-card">
+    <h2>Doston ko bulao</h2>
+    <p class="hint">Ye link doston ko bhejo — kholte hi woh isi room mein aa jayenge.</p>
+    <label for="invite-link-input">Room link</label>
+    <input id="invite-link-input" type="text" readonly autocomplete="off">
+    <p class="hint">Room ID: <strong id="invite-room-code">—</strong></p>
+    <p id="invite-status" class="status" role="status"></p>
+    <div class="modal-btns">
+      <button id="btn-invite-copy" class="btn small" type="button">Copy Karo</button>
+      <button id="btn-invite-whatsapp" class="btn small" type="button">WhatsApp par Bhejo</button>
+    </div>
+    <div class="modal-btns">
+      <button id="btn-invite-share" class="btn small hidden" type="button">Share…</button>
+      <button id="btn-invite-close" class="btn small ghost" type="button">Band Karo</button>
+    </div>
+  </div>
+</div>
+
 <!-- ============ REPORT MODAL ============ -->
 <div id="report-modal" class="modal hidden" role="dialog" aria-label="Report karo">
   <div class="modal-card">
@@ -361,7 +383,7 @@ label:first-of-type { margin-top: 0; }
   <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi. 16+ ke liye hai.</p>
 </footer>
 
-<script src="app.js?v=20261129e"></script>
-<script type="module" src="firebase-app.js?v=20261129e"></script>
+<script src="app.js?v=20261130a"></script>
+<script type="module" src="firebase-app.js?v=20261130a"></script>
 </body>
 </html>

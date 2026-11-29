@@ -138,3 +138,20 @@ User ne kaha: SUGO ke muqable mein abhi bhi boring/unprofessional lagti hai — 
 - **SUGO-feel (bina coins/strangers):** free reactions (👏❤️😂), topic chips, aakhri room shortcut (ek tap mein dobara join), room count pill, code tap-to-copy, naam sync (dono boxes), code auto-capital, apne message ka alag rang, DM empty state.
 - **Wording/imaandaari:** "Mic ki permission de rahe hain" → "maang rahe hain"; "kuch save nahi hota" → saaf likha ke room ki baat save nahi hoti, sirf 1-to-1 chat save hoti hai; developer wali "Setup baqi hai (README...)" wording hata kar user wording; safety card + 16+ age note (footer + signup).
 - **Design/a11y:** email keyboard (`type=email`), username/code fields par autocapitalize/autocorrect off, focus-visible outline, tiny buttons 32px → 38px, user-chip naam truncate, reduced-motion support, Escape se modal band, scripts `defer`, lock button guest host ko nahi dikhta, leave par UI reset (mute/chat/lock).
+
+## Room v2 — SUGO jaisa stage, saaf tareeqe se (29 Nov 2026 ~21:30)
+
+Ahsam ne apne room + SUGO ke room ke screenshots bheje — SUGO ka room game jaisa stage hai, hamara saaf form tha. Room v2 mein stage wala feel laya gaya, **bina coins/strangers/PK/gifts ke**:
+
+- **8 seats grid (4×2):** host hamesha Seat 1 par — sunehra takht + 👑 crown; baaki seats join order mein; khaali seat par **+** tap karo to invite link copy ho jata hai; locked room mein khaali seat par 🔒.
+- **4 themes (sirf CSS gradients, koi image nahi):** ☕ Chai Shaam / 🌙 Raat / ✨ Mehfil / 🏎️ Garage — host room banate waqt chunta hai, room ke andar bhi badal sakta hai; joiners ko theme welcome message se milti hai.
+- **Photo avatars:** Google sign-in wale ki photo tile + avatars row mein; photo na ho ya load na ho to letter avatar (fallback).
+- **Sticky bottom toolbar:** 😊 Emoji / 💬 Chat (unread badge ke saath) / 🎙️ Mic / 🔗 Invite / 🚪 Leave — chat panel ab default khula rehta hai.
+- **Inline chat + Saaf Baat:** chat mein "Saaf Baat: sirf dost, koi gandi baat nahi — tang kare to Report karo" + **Share** pill (invite link copy); band chat mein aane wale message par unread badge, kholte hi saaf.
+- **Dosti Points (muft, sirf maza):** room mein aane par +5, har minute +1, har reaction +1 — sirf is phone par (localStorage), koi khareedari nahi, koi leaderboard nahi.
+- **Mic pehle se ON:** room khulte hi mic chalu hota hai — tile "Bol rahe ho", button "Mic Band Karo" (headless test se verify).
+- **Seat ke andar host buttons chhote:** Mute/Nikaalo/Report ab compact hain taake seat lambi na ho.
+
+**SUGO se jaan-boojh kar NAHI liya (aur kyun):** paid PK (paise wala muqabla), paid gifts (coin-drain), stranger discovery (sirf dost), levels/VIP (dikhawa), ads (room mein kabhi nahi), Points ka khareedna (hamare points muft + cosmetic).
+
+**Tests (headless Chromium, stub Peer + fake mic — 390px phone viewport): 31/31 PASS, 0 page errors** — 8 seats, host throne Seat 1 + crown, mic ON at open, theme pick + switch, photo avatar (valid photo img, tooti photo letter fallback), mute toggle, emoji picker + reaction + points, unread badge, lock/unlock (5 locked seats), seat tap invite, leave + reset. ⚠️ VM par asli PeerJS voice test nahi ho sakta (wss blocked) — **2 phones se real test abhi bhi zaroori hai** (signup, dost add, chat, asli awaz, host controls).

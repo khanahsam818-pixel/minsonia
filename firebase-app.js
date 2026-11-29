@@ -37,6 +37,7 @@ var currentProfile = null;   // users/{uid} doc
 var friendsCache = {};        // uid -> { username, displayName, lastSeen }
 var chatsCache = {};          // chatId -> { participants, lastMessage, ... }
 var activeChatId = null;
+var activeChatOtherUid = ''; // DM report ke liye — kis se chat ho rahi hai
 var activeChatUnsub = null;
 var heartbeatTimer = null;
 
@@ -68,7 +69,7 @@ function showSetupNotice() {
   if (notice) notice.style.display = 'block';
   /* Guest mode: auth bar poori chhupao (koi button nahi, koi loading nahi). */
   setAuthBarState('none');
-  setStatus('Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.');
+  setStatus('Accounts abhi band hain — guest rooms phir bhi chalenge.');
 }
 
 function hideSetupNotice() {
@@ -321,13 +322,21 @@ async function respondRequest(reqId, accept) {
         users: [d.fromUid, d.toUid],
         createdAt: F.serverTimestamp()
       });
-      tx.set(F.doc(fbDb, 'chats', pairId), {
+    });
+    /* Chat ALAG se banao — Firestore rules mein chat tabhi ban sakti hai jab
+       dosti pehle se maujood ho; ek hi transaction mein dosti + chat dono
+       banane par rules check fail ho jata hai (transaction ke andar ki
+       likhai rules ko nazar nahi aati) aur poori accept fail ho jati. */
+    var chatRef = F.doc(fbDb, 'chats', pairId);
+    var chatSnap = await F.getDoc(chatRef);
+    if (!chatSnap.exists()) {
+      await F.setDoc(chatRef, {
         participants: [d.fromUid, d.toUid],
         lastMessage: '',
         lastMessageAt: F.serverTimestamp(),
         createdAt: F.serverTimestamp()
       });
-    });
+    }
   } else {
     await F.updateDoc(ref, { status: 'rejected' });
   }
@@ -461,8 +470,9 @@ function startListeners() {
         var other = users[0] === me.uid ? users[1] : users[0];
         if (other) { FB.friends.add(other); ids.push(other); }
       });
-      loadFriendProfiles(ids).then(renderFriends);
-    }
+      loadFriendProfiles(ids).then(function () { renderFriends(); renderChats(); });
+    },
+    function () { setFriendsStatus('Dost load nahi hue — internet check kar ke dobara try karo.'); }
   ));
 
   /* Blocked list. */
@@ -472,7 +482,8 @@ function startListeners() {
       FB.blocked = new Set();
       snap.forEach(function (d) { FB.blocked.add(d.id); });
       renderFriends();
-    }
+    },
+    function () { /* blocked list load fail — non-critical */ }
   ));
 
   /* Incoming friend requests. */
@@ -483,7 +494,8 @@ function startListeners() {
       var list = [];
       snap.forEach(function (d) { list.push(Object.assign({ id: d.id }, d.data())); });
       renderIncomingRequests(list);
-    }
+    },
+    function () { setFriendsStatus('Requests load nahi hui — dobara try karo.'); }
   ));
 
   /* Outgoing friend requests. */
@@ -494,14 +506,16 @@ function startListeners() {
       var list = [];
       snap.forEach(function (d) { list.push(Object.assign({ id: d.id }, d.data())); });
       renderOutgoingRequests(list);
-    }
+    },
+    function () { setFriendsStatus('Requests load nahi hui — dobara try karo.'); }
   ));
 
-  /* Chat list. */
+  /* Chat list — orderBy hataya: array-contains + orderBy ke liye Firestore
+     mein composite index chahiye hota (warna listener khamoshi se fail ho
+     jata); renderChats waise bhi client par sort karta hai. */
   unsubscribers.push(F.onSnapshot(
     F.query(F.collection(fbDb, 'chats'),
-      F.where('participants', 'array-contains', me.uid),
-      F.orderBy('lastMessageAt', 'desc'), F.limit(30)),
+      F.where('participants', 'array-contains', me.uid), F.limit(30)),
     function (snap) {
       chatsCache = {};
       var ids = [];
@@ -511,7 +525,8 @@ function startListeners() {
         if (other) ids.push(other);
       });
       loadFriendProfiles(ids).then(renderChats);
-    }
+    },
+    function () { setChatStatus('Chats load nahi hui — internet check kar ke dobara try karo.'); }
   ));
 }
 
@@ -548,12 +563,16 @@ function isOnline(uid) {
 function renderAuthBar() {
   var me = fbAuth && fbAuth.currentUser;
   if (!FB.configured) return; /* setup notice / load error apni state chalata hai */
-  if (me && currentProfile) {
+  if (me) {
+    /* Profile abhi na ho (Google se pehli dafa) to bhi user signed-in hai —
+       "Login / Sign Up" dikhana ghalat hoga. */
+    var name = currentProfile ? currentProfile.displayName : (me.displayName || 'Naya user');
+    var uname = currentProfile ? ' (@' + currentProfile.username + ')' : '';
     setAuthBarState('signed-in');
     var chip = $('user-chip-name');
-    if (chip) chip.textContent = currentProfile.displayName + ' (@' + currentProfile.username + ')';
+    if (chip) chip.textContent = name + uname;
     var av = $('user-chip-avatar');
-    if (av) av.textContent = (currentProfile.displayName || '?').trim().charAt(0).toUpperCase();
+    if (av) av.textContent = (name || '?').trim().charAt(0).toUpperCase();
   } else {
     setAuthBarState('signed-out');
   }
@@ -641,7 +660,12 @@ function renderChats() {
   if (!list) return;
   var me = fbAuth && fbAuth.currentUser;
   if (!me) { list.innerHTML = '<p class="hint">Chat ke liye pehle login karo.</p>'; return; }
-  var chats = Object.values(chatsCache).sort(function (a, b) {
+  /* Dosti khatam ya block ke baad purani chat dikhana band karo — warna
+     ex-dost se chat khul jati hai (rules bhi ab yehi kehte hain). */
+  var chats = Object.values(chatsCache).filter(function (c) {
+    var other = (c.participants || []).filter(function (x) { return x !== me.uid; })[0] || '';
+    return !other || (FB.isFriend(other) && !FB.isBlocked(other));
+  }).sort(function (a, b) {
     var ta = U.toDate(a.lastMessageAt), tb = U.toDate(b.lastMessageAt);
     return (tb ? tb.getTime() : 0) - (ta ? ta.getTime() : 0);
   });
@@ -661,10 +685,16 @@ function renderChats() {
 }
 
 function openChatView(chatId) {
-  activeChatId = chatId;
   var me = fbAuth && fbAuth.currentUser;
   var c = chatsCache[chatId];
   var other = c ? (c.participants || []).filter(function (x) { return x !== me.uid; })[0] : '';
+  /* Dosti khatam ya block ke baad chat na khule. */
+  if (other && (!FB.isFriend(other) || FB.isBlocked(other))) {
+    setChatStatus('Ye chat ab available nahi hai.');
+    return;
+  }
+  activeChatId = chatId;
+  activeChatOtherUid = other;
   var title = $('chat-view-title');
   if (title) title.textContent = friendName(other);
   if (typeof showScreen === 'function') showScreen('chat-view');
@@ -677,6 +707,9 @@ function openChatView(chatId) {
     function (snap) {
       if (!box) return;
       box.innerHTML = '';
+      if (snap.empty) {
+        box.innerHTML = '<p class="hint center">Abhi koi message nahi — pehla message bhejo!</p>';
+      }
       snap.forEach(function (d) {
         var m = d.data();
         var div = document.createElement('div');
@@ -687,6 +720,7 @@ function openChatView(chatId) {
         box.appendChild(div);
       });
       box.scrollTop = box.scrollHeight;
+      markChatSeen(chatId);
     }
   );
   markChatSeen(chatId);
@@ -764,6 +798,8 @@ var authMode = 'login'; // 'login' | 'signup'
 
 function setAuthMode(mode) {
   authMode = mode;
+  var pw = $('auth-password');
+  if (pw) pw.setAttribute('autocomplete', mode === 'signup' ? 'new-password' : 'current-password');
   var signupFields = $('signup-fields');
   if (signupFields) signupFields.classList.toggle('hidden', mode !== 'signup');
   var title = $('auth-title');
@@ -776,7 +812,7 @@ function setAuthMode(mode) {
 }
 
 async function doSearchUser() {
-  if (!FB.configured) { setFriendsStatus('Setup baqi hai — Firebase config lagana hai.'); return; }
+  if (!FB.configured) { setFriendsStatus('Accounts abhi band hain — dobara try karo.'); return; }
   var uname = U.normalizeUsername(($('friend-search') || {}).value || '');
   var box = $('search-result');
   if (!uname) { setFriendsStatus('Username likho — jaise ahsam.'); return; }
@@ -870,7 +906,7 @@ function wireUI() {
   });
   var submit = $('btn-auth-submit');
   if (submit) submit.addEventListener('click', async function () {
-    if (!FB.configured) { setStatus('Setup baqi hai — Firebase config lagana hai.'); return; }
+    if (!FB.configured) { setStatus('Accounts abhi band hain — dobara try karo.'); return; }
     var email = ($('auth-email') || {}).value || '';
     var password = ($('auth-password') || {}).value || '';
     submit.disabled = true;
@@ -893,7 +929,7 @@ function wireUI() {
   });
   var googleBtn = $('btn-google');
   if (googleBtn) googleBtn.addEventListener('click', async function () {
-    if (!FB.configured) { setStatus('Setup baqi hai — Firebase config lagana hai.'); return; }
+    if (!FB.configured) { setStatus('Accounts abhi band hain — dobara try karo.'); return; }
     try {
       await signInGoogle();
       if (!FB._pendingGoogleUser) setStatus('Google se login ho gaya!');
@@ -989,7 +1025,14 @@ function wireUI() {
   if (backBtn) backBtn.addEventListener('click', function () {
     if (activeChatUnsub) { try { activeChatUnsub(); } catch (err) { /* ignore */ } activeChatUnsub = null; }
     activeChatId = null;
+    activeChatOtherUid = '';
     if (typeof showScreen === 'function') showScreen('chats');
+  });
+  var dmReportBtn = $('btn-dm-report');
+  if (dmReportBtn) dmReportBtn.addEventListener('click', function () {
+    if (!FB.user) { setChatStatus('Report karne ke liye pehle login karo.'); return; }
+    if (!activeChatOtherUid) return;
+    if (typeof openReportForUser === 'function') openReportForUser(activeChatOtherUid, friendName(activeChatOtherUid), '');
   });
   var sendBtn = $('btn-dm-send');
   if (sendBtn) sendBtn.addEventListener('click', async function () {

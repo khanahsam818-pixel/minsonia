@@ -37,7 +37,7 @@ h2 { font-size: 19px; margin: 0 0 12px; }
 .btn.small { min-height: 44px; padding: 10px 14px; font-size: 14px; }
 .btn.ghost { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
 .btn.primary { width: 100%; margin-top: 16px; }
-input[type="text"], input[type="password"] { width: 100%; padding: 13px 14px; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; outline: none; }
+input[type="text"], input[type="email"], input[type="password"] { width: 100%; padding: 13px 14px; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; outline: none; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 5px; }
 label:first-of-type { margin-top: 0; }
 .tabs { display: flex; gap: 8px; max-width: 860px; margin: 6px auto 0; padding: 0 16px; }
@@ -55,9 +55,9 @@ label:first-of-type { margin-top: 0; }
 </style>
 <!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
 <link rel="stylesheet" href="style.css">
-<script src="peerjs.min.js"></script>
-<script src="firebase-config.js"></script>
-<script src="utils.js"></script>
+<script src="peerjs.min.js" defer></script>
+<script src="firebase-config.js" defer></script>
+<script src="utils.js" defer></script>
 </head>
 <body>
 
@@ -74,7 +74,7 @@ label:first-of-type { margin-top: 0; }
     </div>
   </div>
   <p class="tagline">Doston ke voice rooms — saaf, muft, bina coins</p>
-  <p id="firebase-setup-notice" class="setup-notice" style="display:none">Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.</p>
+  <p id="firebase-setup-notice" class="setup-notice" style="display:none">Accounts abhi band hain — guest rooms phir bhi chalenge.</p>
   <div id="firebase-load-error" class="load-error" style="display:none">
     <span>Internet slow hai — Firebase load nahi hua.</span>
     <button id="btn-retry-firebase" class="btn small" type="button">Dobara Try Karo</button>
@@ -100,7 +100,9 @@ label:first-of-type { margin-top: 0; }
       </div>
     </div>
 
-    <p class="needs-firebase hidden hint center">Accounts aur doston ke liye Firebase setup chahiye — jab tak setup nahi hota, guest rooms use karo (neeche).</p>
+    <p class="needs-firebase hidden hint center">Accounts abhi band hain — guest rooms use karo (neeche).</p>
+
+    <p id="recent-room" class="hint center hidden">Aakhri room: <strong id="recent-room-code">—</strong> <button id="btn-rejoin" class="btn small ghost" type="button">Dobara Join Karo</button></p>
 
     <div class="cards">
       <div class="card">
@@ -109,6 +111,12 @@ label:first-of-type { margin-top: 0; }
         <input id="create-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="create-topic">Room ka topic</label>
         <input id="create-topic" type="text" maxlength="48" placeholder="e.g. Shaam ki chai aur gupshup" autocomplete="off">
+        <div class="topic-chips" aria-label="Topic ideas">
+          <button type="button" class="chip" data-topic="Shaam ki chai aur gupshup">Chai Gupshup</button>
+          <button type="button" class="chip" data-topic="Cricket talk">Cricket</button>
+          <button type="button" class="chip" data-topic="Study group">Study Group</button>
+          <button type="button" class="chip" data-topic="Mehfil">Mehfil</button>
+        </div>
         <button id="btn-create" class="btn primary" type="button">Room Banao</button>
       </div>
 
@@ -117,7 +125,7 @@ label:first-of-type { margin-top: 0; }
         <label for="join-name">Tumhara naam</label>
         <input id="join-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="join-code">Room code</label>
-        <input id="join-code" type="text" maxlength="16" placeholder="e.g. MEHFIL-1234" autocomplete="off" autocapitalize="characters">
+        <input id="join-code" type="text" maxlength="16" placeholder="e.g. MEHFIL-1234" autocomplete="off" autocapitalize="characters" autocorrect="off">
         <button id="btn-join" class="btn primary" type="button">Join Karo</button>
         <p class="hint">Link se aaye ho? Code khud bhar gaya hoga — bas naam likho aur Join Karo dabao.</p>
       </div>
@@ -125,7 +133,18 @@ label:first-of-type { margin-top: 0; }
 
     <p id="landing-status" class="status" role="status"></p>
 
-    <p class="login-note">Login karo to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute / kick / lock) use kar sakte ho. Room band karte hi sab khatam — kuch save nahi hota, koi recording nahi.</p>
+    <p class="login-note">Login karo to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute / kick / lock) use kar sakte ho. Room ki baat-cheet save nahi hoti, koi recording nahi — sirf doston wali 1-to-1 chat save hoti hai.</p>
+
+    <div class="card rules-card">
+      <h2>Saaf Baat — hamare usool</h2>
+      <ul>
+        <li><strong>Sirf dost:</strong> koi stranger tumhe dhoond, message ya call nahi kar sakta.</li>
+        <li><strong>Hamesha muft:</strong> baat, chat aur rooms par kabhi paise nahi lagenge.</li>
+        <li><strong>Koi recording nahi:</strong> room ki baat-cheet save nahi hoti. (Sirf doston wali 1-to-1 chat save hoti hai.)</li>
+        <li><strong>Report / Block:</strong> kisi bhi bande ko room ya chat se report ya block kar sakte ho.</li>
+        <li><strong>16+:</strong> MinSonia 16 saal ya us se upar ke liye hai — chhote users ko parents ki permission chahiye.</li>
+      </ul>
+    </div>
   </section>
 
   <!-- ============ AUTH SCREEN ============ -->
@@ -133,14 +152,14 @@ label:first-of-type { margin-top: 0; }
     <div class="card auth-card">
       <h2 id="auth-title">Login Karo</h2>
       <label for="auth-email">Email</label>
-      <input id="auth-email" type="text" maxlength="80" placeholder="tumhara@email.com" autocomplete="email">
+      <input id="auth-email" type="email" maxlength="80" placeholder="tumhara@email.com" autocomplete="email" autocapitalize="off" autocorrect="off">
       <label for="auth-password">Password</label>
       <input id="auth-password" type="password" maxlength="64" placeholder="kam se kam 6 harf" autocomplete="current-password">
       <div id="signup-fields" class="hidden">
         <label for="auth-display-name">Tumhara naam</label>
         <input id="auth-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="auth-username">Username chuno</label>
-        <input id="auth-username" type="text" maxlength="20" placeholder="e.g. ahsam (chhote harf, 3-20)" autocomplete="off">
+        <input id="auth-username" type="text" maxlength="20" placeholder="e.g. ahsam (chhote harf, 3-20)" autocomplete="off" autocapitalize="off" autocorrect="off">
         <p class="hint">Username se hi dost tumhe dhoondenge — yehi tumhara invite code bhi hai.</p>
       </div>
       <button id="btn-auth-submit" class="btn primary" type="button">Login Karo</button>
@@ -152,10 +171,11 @@ label:first-of-type { margin-top: 0; }
         <label for="google-display-name">Tumhara naam</label>
         <input id="google-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="google-username">Username chuno</label>
-        <input id="google-username" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
+        <input id="google-username" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off" autocapitalize="off" autocorrect="off">
         <button id="btn-google-save" class="btn primary" type="button">Profile Banao</button>
       </div>
       <p id="auth-status" class="status" role="status"></p>
+      <p class="hint center">MinSonia 16+ ke liye hai — 16 se chhote users ko parents ki permission chahiye.</p>
     </div>
   </section>
 
@@ -168,7 +188,7 @@ label:first-of-type { margin-top: 0; }
       <h2>Dost Dhoondo</h2>
       <label for="friend-search">Username</label>
       <div class="chat-input-row">
-        <input id="friend-search" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
+        <input id="friend-search" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off" autocapitalize="off" autocorrect="off">
         <button id="btn-friend-search" class="btn small" type="button">Dhoondo</button>
       </div>
       <div id="search-result"></div>
@@ -217,6 +237,7 @@ label:first-of-type { margin-top: 0; }
     <div class="dm-head">
       <button id="btn-chat-back" class="btn small ghost" type="button">← Wapas</button>
       <h2 id="chat-view-title">Chat</h2>
+      <button id="btn-dm-report" class="btn small danger" type="button">Report</button>
     </div>
     <div class="card">
       <div id="dm-messages" class="dm-messages"></div>
@@ -232,7 +253,7 @@ label:first-of-type { margin-top: 0; }
     <div class="room-head">
       <div>
         <h2 id="room-topic">Room</h2>
-        <p class="room-code-line">Code: <strong id="room-code">—</strong> <span id="host-badge" class="badge hidden">Tum host ho</span> <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span></p>
+        <p class="room-code-line">Code: <strong id="room-code" title="Copy karne ke liye dabao">—</strong> <span id="room-count" class="badge">1 banda</span> <span id="host-badge" class="badge hidden">Tum host ho</span> <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span></p>
       </div>
       <div class="room-head-btns">
         <button id="btn-lock" class="btn small ghost hidden" type="button">Room Lock Karo</button>
@@ -249,6 +270,13 @@ label:first-of-type { margin-top: 0; }
       <button id="btn-mute" class="btn big" type="button">Mic Band Karo</button>
       <button id="btn-chat-toggle" class="btn big ghost" type="button">Chat Dikhao</button>
     </div>
+
+    <div class="reactions" aria-label="Reactions">
+      <button type="button" class="btn small ghost reaction-btn" data-reaction="👏">👏</button>
+      <button type="button" class="btn small ghost reaction-btn" data-reaction="❤️">❤️</button>
+      <button type="button" class="btn small ghost reaction-btn" data-reaction="😂">😂</button>
+    </div>
+    <div id="reaction-toast" class="reaction-toast hidden" aria-live="polite"></div>
 
     <div id="chat-panel" class="chat-panel hidden">
       <div id="chat-messages" class="chat-messages"></div>
@@ -282,7 +310,7 @@ label:first-of-type { margin-top: 0; }
 </div>
 
 <footer class="foot">
-  <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi.</p>
+  <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi. 16+ ke liye hai.</p>
 </footer>
 
 <script src="app.js"></script>

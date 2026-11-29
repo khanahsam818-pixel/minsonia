@@ -292,7 +292,7 @@ label {
   letter-spacing: 0.2px;
 }
 label:first-of-type { margin-top: 0; }
-input[type="text"], input[type="password"] {
+input[type="text"], input[type="email"], input[type="password"] {
   width: 100%;
   padding: 14px 15px;
   font-size: 16px;
@@ -303,7 +303,7 @@ input[type="text"], input[type="password"] {
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-input[type="text"]:focus, input[type="password"]:focus {
+input[type="text"]:focus, input[type="email"]:focus, input[type="password"]:focus {
   border-color: var(--gold);
   box-shadow: 0 0 0 3px rgba(232, 182, 76, 0.18);
 }
@@ -478,20 +478,6 @@ input::placeholder { color: var(--muted-2); }
 
 /* ---------- Auth card ---------- */
 .auth-card { max-width: 480px; margin: 0 auto; }
-.auth-card input[type="password"] {
-  width: 100%;
-  padding: 14px 15px;
-  font-size: 16px;
-  color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  outline: none;
-}
-.auth-card input[type="password"]:focus {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 3px rgba(232, 182, 76, 0.18);
-}
 .linklike {
   background: none;
   border: none;
@@ -609,8 +595,8 @@ select {
   flex-wrap: wrap;
 }
 .btn.tiny {
-  min-height: 32px;
-  padding: 5px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
   font-size: 12px;
   border-radius: 8px;
 }
@@ -637,3 +623,71 @@ select {
 }
 .modal-btns { display: flex; gap: 10px; margin-top: 16px; }
 .modal-btns .btn { flex: 1; }
+
+/* ---------- Audit fixes (29 Nov 2026) ---------- */
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+/* Apna message room chat mein alag rang ka. */
+.chat-msg.mine {
+  background: rgba(232, 182, 76, 0.14);
+  border: 1px solid rgba(232, 182, 76, 0.35);
+}
+
+/* Chhote phone par lamba naam chip se bahar na nikle. */
+.user-chip { max-width: 52vw; min-width: 0; }
+#user-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* Topic chips — ek tap mein topic bhar jaye. */
+.topic-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.chip {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 38px;
+}
+.chip:hover, .chip:active { border-color: var(--gold); color: var(--gold); }
+
+/* Free reactions — SUGO jaisa lively feel, bina coins. */
+.reactions { display: flex; gap: 8px; margin-top: 12px; }
+.reaction-btn { flex: 1; font-size: 20px; min-height: 48px; }
+.reaction-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 90px;
+  transform: translateX(-50%);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: var(--shadow);
+  z-index: 40;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Safety / usool card. */
+.rules-card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.rules-card li strong { color: var(--text); }
+.rules-card { margin-top: 16px; }
+
+/* Room code par tap = copy. */
+#room-code { cursor: pointer; text-decoration: underline dotted; }
+
+/* DM report button daayein kinare par. */
+#btn-dm-report { margin-left: auto; }
+
+/* Motion pasand na karne walon ke liye animation band. */
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

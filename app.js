@@ -104,6 +104,9 @@ var audioCtx = null;
 
 var SPEAKING_THRESHOLD = 0.08;
 
+var joinCompleted = false;  // joiner ko host ka 'welcome' mila ya nahi
+var reactionTimer = null;
+
 /* ---------------- DOM helpers ---------------- */
 
 function $(id) { return document.getElementById(id); }
@@ -196,35 +199,42 @@ function addTile(peerId, name, isMe) {
     '<div class="vol-wrap"><div class="vol"></div></div>';
   $('participants').appendChild(tile);
   tiles[peerId] = tile;
-  if (isHost && !isMe) addHostButtons(tile, peerId);
+  refreshTileActions(tile, peerId);
   return tile;
 }
 
-/* Host ke buttons — sirf host ko, sirf doosron ke tiles par. */
-function hostActionsHtml(peerId) {
-  return '<div class="tile-actions">' +
-    '<button class="btn tiny" data-host-act="mute" data-peer="' + escapeHtml(peerId) + '">Mute</button>' +
-    '<button class="btn tiny ghost" data-host-act="kick" data-peer="' + escapeHtml(peerId) + '">Nikaalo</button>' +
-    '<button class="btn tiny danger" data-host-act="report" data-peer="' + escapeHtml(peerId) + '">Report</button>' +
-    '</div>';
+/* Tile ke action buttons — Report har kisi ko (host ho ya na ho) milta hai,
+   Mute/Kick sirf host ko. Report sirf host tak mehdood rakhna ghalat tha:
+   tang karne wale ko har banda report kar sake. */
+function tileActionsHtml(peerId) {
+  var html = '<div class="tile-actions">';
+  if (isHost) {
+    html += '<button class="btn tiny" data-host-act="mute" data-peer="' + escapeHtml(peerId) + '">Mute</button>' +
+      '<button class="btn tiny ghost" data-host-act="kick" data-peer="' + escapeHtml(peerId) + '">Nikaalo</button>';
+  }
+  html += '<button class="btn tiny danger" data-host-act="report" data-peer="' + escapeHtml(peerId) + '">Report</button></div>';
+  return html;
 }
 
-function addHostButtons(tile, peerId) {
-  if (tile.querySelector('.tile-actions')) return;
-  tile.insertAdjacentHTML('beforeend', hostActionsHtml(peerId));
+function refreshTileActions(tile, peerId) {
+  if (!tile) return;
+  var existing = tile.querySelector('.tile-actions');
+  if (existing) existing.remove();
+  if (peerId === myPeerId) return;
+  tile.insertAdjacentHTML('beforeend', tileActionsHtml(peerId));
 }
 
 /* Host bante hi (ya room khulte hi) buttons + lock button refresh karo. */
 function refreshHostButtons() {
   Object.keys(tiles).forEach(function (pid) {
-    var tile = tiles[pid];
-    if (!tile) return;
-    var existing = tile.querySelector('.tile-actions');
-    if (existing) existing.remove();
-    if (isHost && pid !== myPeerId) addHostButtons(tile, pid);
+    refreshTileActions(tiles[pid], pid);
   });
+  /* Lock sirf logged-in host kar sakta hai — guest host ko button dikha kar
+     phir "login karo" kehna bekaar hai, is liye button hi chhupa do. */
+  var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
+  var canLock = isHost && fb && fb.user;
   var lockBtn = $('btn-lock');
-  if (lockBtn) lockBtn.classList.toggle('hidden', !isHost);
+  if (lockBtn) lockBtn.classList.toggle('hidden', !canLock);
   updateLockBadge();
 }
 
@@ -242,15 +252,24 @@ function removeTile(peerId) {
   delete remoteStreams[peerId];
 }
 
+function updateRoomCount() {
+  var el = $('room-count');
+  if (!el) return;
+  var n = Object.keys(participants).length;
+  el.textContent = n + (n === 1 ? ' banda' : ' log');
+}
+
 function addParticipant(peerId, name, uid) {
   participants[peerId] = { id: peerId, name: name, uid: uid || '' };
   addTile(peerId, name, peerId === myPeerId);
+  updateRoomCount();
 }
 
 function removeParticipant(peerId) {
   delete participants[peerId];
   delete connections[peerId];
   removeTile(peerId);
+  updateRoomCount();
 }
 
 /* ---------------- Chat UI ---------------- */
@@ -258,7 +277,7 @@ function removeParticipant(peerId) {
 function addChatMessage(name, text, mine) {
   var box = $('chat-messages');
   var div = document.createElement('div');
-  div.className = 'chat-msg';
+  div.className = 'chat-msg' + (mine ? ' mine' : '');
   var time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   div.innerHTML =
     '<span class="ctime">' + time + '</span>' +
@@ -288,14 +307,26 @@ function setupPeer(p, isHostPeer) {
 
   p.on('error', function (err) {
     if (err && err.type === 'peer-unavailable') {
-      setLandingStatus('Room nahi mila — code dobara check karo.');
-      setRoomStatus('Host se connect nahi ho saka. Code check karo ya room dobara banao.');
-      setButtonsDisabled(false);
+      /* Join karte waqt host na mile aur 'welcome' bhi na aaya ho to user ko
+         khaali room mein phansa kar mat chhodo — wapas landing par le jao. */
+      if (!isHost && !joinCompleted && roomCode
+          && $('screen-room') && !$('screen-room').classList.contains('hidden')) {
+        leaveRoom('Room nahi mila — code dobara check karo.');
+      } else {
+        setLandingStatus('Room nahi mila — code dobara check karo.');
+        setRoomStatus('Host se connect nahi ho saka. Code check karo ya room dobara banao.');
+        setButtonsDisabled(false);
+      }
     } else if (err && err.type === 'unavailable-id') {
       /* Only relevant when claiming the host ID during migration: someone
          else became host first. The caller handles reconnecting. */
     } else if (err) {
       setRoomStatus('Connection masla: ' + (err.type || 'unknown'));
+      /* Room banate waqt error aaye to landing par bhi wajah dikhao — warna
+         user 10 second tak "Room ban raha hai…" dekhta rehta hai. */
+      if ($('screen-room') && $('screen-room').classList.contains('hidden')) {
+        setLandingStatus('Connection masla — internet check kar ke dobara try karo.');
+      }
     }
   });
 }
@@ -332,7 +363,7 @@ function handleHello(conn, msg) {
     return;
   }
   addParticipant(conn.peer, name, uid);
-  try { conn.send({ type: 'welcome', peers: Object.values(participants) }); } catch (e) { /* ignore */ }
+  try { conn.send({ type: 'welcome', peers: Object.values(participants), topic: topic, locked: roomLocked }); } catch (e) { /* ignore */ }
   broadcast({ type: 'peer-joined', peer: { id: conn.peer, name: name, uid: uid } });
 }
 
@@ -371,12 +402,24 @@ function handleMessage(fromId, msg) {
 
   if (msg.type === 'welcome') {
     /* I joined: host sent the full participant list. Connect to each. */
+    joinCompleted = true;
+    if (typeof msg.topic === 'string' && msg.topic) {
+      topic = msg.topic;
+      var rt = $('room-topic');
+      if (rt) rt.textContent = topic;
+    }
+    roomLocked = !!msg.locked;
+    updateLockBadge();
     (msg.peers || []).forEach(function (p) {
       if (p.id === myPeerId) return;
       addParticipant(p.id, p.name, p.uid);
       maybeConnectTo(p.id);
     });
     setRoomStatus('Room mein aa gaye — ' + Object.keys(participants).length + ' log hain.');
+  } else if (msg.type === 'bye') {
+    removeParticipant(fromId);
+  } else if (msg.type === 'reaction') {
+    showReaction(msg.name || 'Kisi ne', msg.emoji || '👏');
   } else if (msg.type === 'peer-joined') {
     addParticipant(msg.peer.id, msg.peer.name, msg.peer.uid);
     maybeConnectTo(msg.peer.id);
@@ -459,6 +502,7 @@ function broadcast(msg) {
 
 function connectToHost() {
   if (!peer || !currentHostId || currentHostId === myPeerId) return;
+  if (hostConn && hostConn.open) return; // pehle se host se jure hue hain
   var conn = peer.connect(currentHostId, { reliable: true });
   wireDataConnection(conn, false);
   conn.on('open', function () {
@@ -488,21 +532,43 @@ function tryClaimHost() {
     currentHostId = hostPeerId(roomCode);
     setupHostPeer(hp);
     $('host-badge').classList.remove('hidden');
+    /* Naya host purane host ka lock nahi jaanta (lock purane host ke
+       doston ke liye tha) — imaandaari se unlock kar do aur sab ko bata do. */
+    var wasLocked = roomLocked;
+    if (wasLocked) {
+      roomLocked = false;
+      var lockBtn = $('btn-lock');
+      if (lockBtn) lockBtn.textContent = 'Room Lock Karo';
+      updateLockBadge();
+      broadcast({ type: 'room-lock', locked: false });
+    }
     refreshHostButtons();
     broadcast({ type: 'new-host', hostId: currentHostId });
-    setRoomStatus('Tum ab host ho — naye log tumse connect honge.');
+    setRoomStatus(wasLocked
+      ? 'Tum ab host ho — host badalte hi room unlock ho gaya hai, dobara lock kar sakte ho.'
+      : 'Tum ab host ho — naye log tumse connect honge.');
   });
   hp.on('error', function (err) {
     if (err && err.type === 'unavailable-id') {
       try { hp.destroy(); } catch (e) { /* ignore */ }
-      connectToHost(); // someone else is host now
+      /* Koi aur pehle host ban gaya — foran purane (mar chuke) host se
+         connect karne ki koshish mat karo; naye host ke 'new-host'
+         message ka thoda wait karo, phir connect karo. */
+      setTimeout(function () {
+        if (!isHost && roomCode && peer) connectToHost();
+      }, 1500);
     }
   });
 }
 
 /* ---------------- Room lifecycle ---------------- */
 
+function micAvailable() {
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
 function getMic() {
+  if (!micAvailable()) return Promise.reject({ name: 'NotSupportedError' });
   return navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: false
@@ -581,12 +647,17 @@ function toggleRoomLock() {
 
 function openReportModal(peerId) {
   var p = participants[peerId] || {};
-  reportTarget = { peerId: peerId, uid: p.uid || '', name: p.name || 'User' };
   var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
   if (!fb || !fb.user) {
     setRoomStatus('Report karne ke liye pehle login karo (Dost tab se).');
     return;
   }
+  openReportForUser(p.uid || '', p.name || 'User', peerId);
+}
+
+/* DM se report — room ke participants list par depend nahi karta. */
+function openReportForUser(uid, name, peerId) {
+  reportTarget = { peerId: peerId || '', uid: uid || '', name: name || 'User' };
   var nameEl = $('report-target-name');
   if (nameEl) nameEl.textContent = reportTarget.name;
   var st = $('report-status');
@@ -630,37 +701,73 @@ function peerJsReady() {
 
 function createRoom() {
   if (!peerJsReady()) return;
+  if (!micAvailable()) {
+    setLandingStatus('Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
+    return;
+  }
   myName = sanitizeName($('create-name').value) || 'Mehman';
   readIdentityFromBridge();
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
   topic = ($('create-topic').value || '').trim() || 'MinSonia Room';
-  roomCode = generateRoomCode();
   localStorage.setItem('minsonia-name', myName);
-  setLandingStatus('Mic ki permission de rahe hain…');
+  setLandingStatus('Mic ki permission maang rahe hain…');
   setButtonsDisabled(true);
 
   getMic().then(function (stream) {
     localStream = stream;
     isHost = true;
-    myPeerId = hostPeerId(roomCode);
-    currentHostId = myPeerId;
-    peer = new Peer(myPeerId);
-    setupPeer(peer, false);
-    peer.on('open', function () {
-      setButtonsDisabled(false);
-      setRoomStatus('Room ban gaya — link copy kar ke doston ko bhejo.');
-      enterRoomUI();
-    });
+    joinCompleted = true;
+    setLandingStatus('Room ban raha hai…');
+    tryCreateHostPeer(0);
   }).catch(function (err) {
     setButtonsDisabled(false);
     setLandingStatus('Mic nahi mila: ' + (err && err.name === 'NotAllowedError'
       ? 'browser mein mic ki permission allow karo.'
-      : 'mic check karo aur dobara try karo.'));
+      : (err && err.name === 'NotSupportedError'
+        ? 'mic ke liye secure connection (HTTPS) chahiye — link https se kholo.'
+        : 'mic check karo aur dobara try karo.')));
   });
+}
+
+/* Host peer banao — code takra jaye (unavailable-id) to naya code bana kar
+   dobara try karo; peer khule hi nahi to user ko atakne mat do. */
+function tryCreateHostPeer(attempt) {
+  roomCode = generateRoomCode();
+  myPeerId = hostPeerId(roomCode);
+  currentHostId = myPeerId;
+  var p = new Peer(myPeerId);
+  peer = p;
+  setupPeer(p, false);
+  var opened = false;
+  p.on('open', function () {
+    opened = true;
+    setButtonsDisabled(false);
+    saveRecentRoom(roomCode);
+    setRoomStatus('Room ban gaya — link copy kar ke doston ko bhejo.');
+    enterRoomUI();
+  });
+  p.on('error', function (err) {
+    if (err && err.type === 'unavailable-id' && attempt < 2) {
+      try { p.destroy(); } catch (e) { /* ignore */ }
+      tryCreateHostPeer(attempt + 1);
+    }
+  });
+  setTimeout(function () {
+    if (!opened && peer === p) {
+      try { p.destroy(); } catch (e) { /* ignore */ }
+      peer = null;
+      setButtonsDisabled(false);
+      setLandingStatus('Room nahi ban saka — dobara try karo.');
+    }
+  }, 10000);
 }
 
 function joinRoom() {
   if (!peerJsReady()) return;
+  if (!micAvailable()) {
+    setLandingStatus('Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
+    return;
+  }
   myName = sanitizeName($('join-name').value) || 'Mehman';
   readIdentityFromBridge();
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
@@ -671,6 +778,7 @@ function joinRoom() {
   }
   roomCode = code;
   topic = 'MinSonia Room';
+  joinCompleted = false;
   localStorage.setItem('minsonia-name', myName);
   setLandingStatus('Room dhoond rahe hain…');
   setButtonsDisabled(true);
@@ -682,17 +790,30 @@ function joinRoom() {
     currentHostId = hostPeerId(roomCode);
     peer = new Peer(myPeerId);
     setupPeer(peer, false);
+    var opened = false;
     peer.on('open', function () {
+      opened = true;
       connectToHost();
       setButtonsDisabled(false);
+      saveRecentRoom(roomCode);
       enterRoomUI();
       setRoomStatus('Host se connect ho rahe hain…');
     });
+    setTimeout(function () {
+      if (!opened && peer) {
+        try { peer.destroy(); } catch (e) { /* ignore */ }
+        peer = null;
+        setButtonsDisabled(false);
+        setLandingStatus('Room se connect nahi ho saka — internet check kar ke dobara try karo.');
+      }
+    }, 10000);
   }).catch(function (err) {
     setButtonsDisabled(false);
     setLandingStatus('Mic nahi mila: ' + (err && err.name === 'NotAllowedError'
       ? 'browser mein mic ki permission allow karo.'
-      : 'mic check karo aur dobara try karo.'));
+      : (err && err.name === 'NotSupportedError'
+        ? 'mic ke liye secure connection (HTTPS) chahiye — link https se kholo.'
+        : 'mic check karo aur dobara try karo.')));
   });
 }
 
@@ -705,8 +826,12 @@ function leaveRoom(notice) {
   try { if (hostPeer) hostPeer.destroy(); } catch (e) { /* ignore */ }
   peer = null;
   hostPeer = null;
+  hostConn = null;
+  currentHostId = '';
   isHost = false;
   roomCode = '';
+  topic = '';
+  joinCompleted = false;
   roomLocked = false;
   reportTarget = null;
   localStream = null;
@@ -718,6 +843,16 @@ function leaveRoom(notice) {
   analysers = {};
   $('participants').innerHTML = '';
   $('chat-messages').innerHTML = '';
+  /* Agle room ke liye UI reset — warna purana mute/lock/chat state reh jata. */
+  var muteBtn = $('btn-mute');
+  if (muteBtn) { muteBtn.textContent = 'Mic Band Karo'; muteBtn.classList.remove('muted-state'); }
+  var chatPanel = $('chat-panel');
+  if (chatPanel) chatPanel.classList.add('hidden');
+  var chatToggle = $('btn-chat-toggle');
+  if (chatToggle) chatToggle.textContent = 'Chat Dikhao';
+  var lockBtn = $('btn-lock');
+  if (lockBtn) lockBtn.textContent = 'Room Lock Karo';
+  showRecentRoom();
   closeReportModal();
   history.replaceState(null, '', location.pathname);
   showScreen('landing');
@@ -750,6 +885,23 @@ function sendChat() {
   input.focus();
 }
 
+/* Free reactions — SUGO jaisa lively feel, bina coins: sirf doston ke
+   beech ek chhota sa emoji toast. Koi paise, koi score nahi. */
+function showReaction(name, emoji) {
+  var toast = $('reaction-toast');
+  if (!toast) return;
+  toast.textContent = name + ' ' + emoji;
+  toast.classList.remove('hidden');
+  if (reactionTimer) clearTimeout(reactionTimer);
+  reactionTimer = setTimeout(function () { toast.classList.add('hidden'); }, 2500);
+}
+
+function sendReaction(emoji) {
+  if (!peer) return;
+  showReaction(myName + ' (Tum)', emoji);
+  broadcast({ type: 'reaction', name: myName, emoji: emoji });
+}
+
 function copyInviteLink() {
   var url = location.origin + location.pathname + '?room=' + roomCode;
   function done() { setRoomStatus('Link copy ho gaya — WhatsApp par doston ko bhej do.'); }
@@ -770,6 +922,25 @@ function fallbackCopy(text) {
   ta.remove();
 }
 
+/* Aakhri room yaad rakho (sirf is phone par) — dobara join ek tap mein. */
+function saveRecentRoom(code) {
+  try { localStorage.setItem('minsonia-last-room', code); } catch (e) { /* ignore */ }
+}
+
+function showRecentRoom() {
+  var box = $('recent-room');
+  if (!box) return;
+  var code = '';
+  try { code = localStorage.getItem('minsonia-last-room') || ''; } catch (e) { /* ignore */ }
+  if (code && isValidRoomCode(code)) {
+    box.classList.remove('hidden');
+    var c = $('recent-room-code');
+    if (c) c.textContent = code;
+  } else {
+    box.classList.add('hidden');
+  }
+}
+
 /* ---------------- Init (browser only) ---------------- */
 
 if (typeof document !== 'undefined') {
@@ -783,6 +954,60 @@ if (typeof document !== 'undefined') {
       $('create-name').value = savedName;
       $('join-name').value = savedName;
     }
+    showRecentRoom();
+
+    /* Dono naam wale boxes ek hi naam hain — ek mein likho, doosre mein khud aa jaye. */
+    var createName = $('create-name'), joinName = $('join-name');
+    if (createName && joinName) {
+      createName.addEventListener('input', function () { joinName.value = createName.value; });
+      joinName.addEventListener('input', function () { createName.value = joinName.value; });
+    }
+    /* Room code hamesha capital + sirf sahi harf. */
+    var joinCode = $('join-code');
+    if (joinCode) joinCode.addEventListener('input', function () {
+      var v = joinCode.value.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      if (v !== joinCode.value) joinCode.value = v;
+    });
+    /* Room code par tap = copy. */
+    var roomCodeEl = $('room-code');
+    if (roomCodeEl) roomCodeEl.addEventListener('click', function () {
+      if (!roomCode) return;
+      function done() { setRoomStatus('Code copy ho gaya — doston ko bhej do.'); }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(roomCode).then(done).catch(function () { done(); });
+      } else { done(); }
+    });
+    /* Topic chips — ek tap mein topic bhar jaye. */
+    document.querySelectorAll('.topic-chips .chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var t = $('create-topic');
+        if (t) { t.value = chip.getAttribute('data-topic') || ''; t.focus(); }
+      });
+    });
+    /* Aakhri room dobara join karo. */
+    var rejoinBtn = $('btn-rejoin');
+    if (rejoinBtn) rejoinBtn.addEventListener('click', function () {
+      var last = '';
+      try { last = localStorage.getItem('minsonia-last-room') || ''; } catch (e) { /* ignore */ }
+      if (last && isValidRoomCode(last)) {
+        $('join-code').value = last;
+        var jn = $('join-name');
+        if (jn) jn.focus();
+        setLandingStatus('Aakhri room ka code bhar gaya — bas Join Karo dabao.');
+      }
+    });
+    /* Reactions. */
+    document.querySelectorAll('.reaction-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        sendReaction(btn.getAttribute('data-reaction') || '👏');
+      });
+    });
+    /* Report modal Escape se bhi band ho. */
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeReportModal();
+    });
+    /* Login hote hi host buttons refresh (guest host login kare to lock dikhe). */
+    window.MinSoniaOnLogin = function () { refreshHostButtons(); };
 
     $('btn-create').addEventListener('click', createRoom);
     $('btn-join').addEventListener('click', joinRoom);

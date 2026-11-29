@@ -43,7 +43,7 @@ var heartbeatTimer = null;
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return U ? U.escapeHtml(s) : String(s).replace(/[<>&"']/g, ''); }
-function setStatus(msg) { var el = $('auth-status'); if (el) el.textContent = msg || ''; }
+function setStatus(msg, isError) { var el = $('auth-status'); if (el) { el.textContent = msg || ''; el.classList.toggle('error', !!isError); } }
 function setFriendsStatus(msg) { var el = $('friends-status'); if (el) el.textContent = msg || ''; }
 function setChatStatus(msg) { var el = $('chats-status'); if (el) el.textContent = msg || ''; }
 
@@ -102,9 +102,23 @@ async function loadFirebase() {
     : false;
   if (!cfgOk) { showSetupNotice(); return false; }
   try {
-    var appMod = await import(FB_BASE + 'firebase-app.js');
-    var authMod = await import(FB_BASE + 'firebase-auth.js');
-    var fsMod = await import(FB_BASE + 'firebase-firestore.js');
+    /* FIX 29 Nov 2026: SDK import par 20 second ka timeout — slow net par
+       import hamesha ke liye atak sakta tha aur user ko lagta tha button
+       kaam hi nahi kar raha. Timeout par retry banner aata hai. */
+    var load = (async function () {
+      var appMod = await import(FB_BASE + 'firebase-app.js');
+      var authMod = await import(FB_BASE + 'firebase-auth.js');
+      var fsMod = await import(FB_BASE + 'firebase-firestore.js');
+      return { appMod: appMod, authMod: authMod, fsMod: fsMod };
+    })();
+    load.catch(function () { /* timeout ke baad ka late fail ignore karo */ });
+    var timeout = new Promise(function (_, reject) {
+      setTimeout(function () { reject(new Error('SDK_TIMEOUT')); }, 20000);
+    });
+    var mods = await Promise.race([load, timeout]);
+    var appMod = mods.appMod;
+    var authMod = mods.authMod;
+    var fsMod = mods.fsMod;
     F = {
       initializeApp: appMod.initializeApp,
       getAuth: authMod.getAuth,
@@ -193,8 +207,12 @@ async function signUp(email, password, displayName, username) {
   username = U.normalizeUsername(username);
   if (!U.isValidUsername(username)) throw new Error('USERNAME_INVALID');
   if (!displayName || displayName.trim().length < 2) throw new Error('NAME_SHORT');
-  var nameTaken = await F.getDoc(F.doc(fbDb, 'usernames', username));
-  if (nameTaken.exists()) throw new Error('USERNAME_TAKEN');
+  /* FIX 29 Nov 2026: username "pehle se liya hua hai ya nahi" ka check yahan
+     NAHI ho sakta — signup se pehle user login nahi hota, aur Firestore rules
+     bina login ke usernames parhne nahi dete (permission-denied aata tha, is
+     liye account KABHI banta hi nahi tha). Asli check createProfile() ki
+     transaction mein hai (account banne ke BAAD, login ke saath) — wahi ek
+     source of truth hai. */
   var cred = await F.createUserWithEmailAndPassword(fbAuth, email, password);
   try {
     await createProfile(cred.user, displayName, username);
@@ -259,8 +277,15 @@ function friendlyAuthError(e) {
   if (code.indexOf('auth/weak-password') === 0) return 'Password kam se kam 6 harf ka rakho.';
   if (code.indexOf('auth/invalid-email') === 0) return 'Sahi email likho.';
   if (code.indexOf('auth/popup-closed-by-user') === 0) return 'Google popup band ho gaya — dobara try karo.';
+  if (code.indexOf('auth/popup-blocked') === 0) return 'Google popup block ho gaya — browser mein popups allow karo ya email se sign up karo.';
   if (code.indexOf('auth/network-request-failed') === 0) return 'Internet nahi hai — connection check karo.';
-  return msg || 'Kuch ghalat ho gaya — dobara try karo.';
+  if (code.indexOf('auth/too-many-requests') === 0) return 'Bohat dafa try kar liya — thodi der baad dobara try karo.';
+  if (code.indexOf('auth/operation-not-allowed') === 0) return 'Email se account abhi band hai — Google se login karo.';
+  if (code.indexOf('permission-denied') === 0) return 'Account banane mein masla — dobara try karo. Agar dobara aaye to mujhe batao.';
+  /* FIX 29 Nov 2026: kabhi kachha English Firebase message user ko mat
+     dikhao ("Missing or insufficient permissions." jaisa) — user ko samajh
+     nahi aata aur lagta hai kuchh hua hi nahi. Hamesha Roman Urdu. */
+  return 'Kuch ghalat ho gaya — dobara try karo.';
 }
 
 /* ---------------- Friends --------------------------------------------------- */
@@ -891,6 +916,7 @@ function wireUI() {
   if (loginBtn) loginBtn.addEventListener('click', function () {
     setAuthMode('login');
     if (typeof showScreen === 'function') showScreen('auth');
+    if (!FB.configured) setStatus('Accounts load ho rahe hain — thoda wait karo…');
   });
   var logoutBtn = $('btn-logout');
   if (logoutBtn) logoutBtn.addEventListener('click', async function () {
@@ -906,47 +932,69 @@ function wireUI() {
   });
   var submit = $('btn-auth-submit');
   if (submit) submit.addEventListener('click', async function () {
-    if (!FB.configured) { setStatus('Accounts abhi band hain — dobara try karo.'); return; }
-    var email = ($('auth-email') || {}).value || '';
+    /* FIX 29 Nov 2026: pehle user ko BATAO ke accounts load hue ya nahi —
+       "band hain" kehna ghalat tha jab SDK sirf load ho raha hota tha. */
+    if (!FB.configured) { setStatus('Accounts abhi load ho rahe hain — 5 second baad dobara try karo.', true); return; }
+    var email = (($('auth-email') || {}).value || '').trim();
     var password = ($('auth-password') || {}).value || '';
+    /* Client-side validation — ghalti foran saaf lafzon mein, bina net ke. */
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setStatus('Sahi email likho — jaise tumhara@email.com.', true); return; }
+    if (!password || password.length < 6) { setStatus('Password kam se kam 6 harf ka rakho.', true); return; }
+    var label = submit.textContent;
     submit.disabled = true;
+    submit.textContent = authMode === 'signup' ? 'Account ban raha hai…' : 'Login ho raha hai…';
     try {
       if (authMode === 'signup') {
         var name = ($('auth-display-name') || {}).value || '';
         var username = ($('auth-username') || {}).value || '';
-        await signUp(email.trim(), password, name, username);
+        setStatus('Account ban raha hai — thoda wait karo…');
+        await signUp(email, password, name, username);
         setStatus('Account ban gaya — khush amdeed, ' + name.trim() + '!');
       } else {
-        await signIn(email.trim(), password);
+        setStatus('Login ho raha hai — thoda wait karo…');
+        await signIn(email, password);
         setStatus('Login ho gaya — khush amdeed!');
       }
       setTimeout(function () { if (typeof showScreen === 'function') showScreen('landing'); }, 600);
     } catch (e) {
-      setStatus(friendlyAuthError(e));
+      setStatus(friendlyAuthError(e), true);
     } finally {
       submit.disabled = false;
+      submit.textContent = label;
     }
   });
   var googleBtn = $('btn-google');
   if (googleBtn) googleBtn.addEventListener('click', async function () {
-    if (!FB.configured) { setStatus('Accounts abhi band hain — dobara try karo.'); return; }
+    if (!FB.configured) { setStatus('Accounts abhi load ho rahe hain — 5 second baad dobara try karo.', true); return; }
+    googleBtn.disabled = true;
+    var gLabel = googleBtn.textContent;
+    googleBtn.textContent = 'Google khul raha hai…';
     try {
       await signInGoogle();
       if (!FB._pendingGoogleUser) setStatus('Google se login ho gaya!');
     } catch (e) {
-      setStatus(friendlyAuthError(e));
+      setStatus(friendlyAuthError(e), true);
+    } finally {
+      googleBtn.disabled = false;
+      googleBtn.textContent = gLabel;
     }
   });
   var googleSave = $('btn-google-save');
   if (googleSave) googleSave.addEventListener('click', async function () {
     var name = ($('google-display-name') || {}).value || '';
     var username = ($('google-username') || {}).value || '';
+    googleSave.disabled = true;
+    var gsLabel = googleSave.textContent;
+    googleSave.textContent = 'Profile ban raha hai…';
     try {
       await completeGoogleProfile(name, username);
       setStatus('Profile ban gaya — khush amdeed!');
       setTimeout(function () { if (typeof showScreen === 'function') showScreen('landing'); }, 600);
     } catch (e) {
-      setStatus(friendlyAuthError(e));
+      setStatus(friendlyAuthError(e), true);
+    } finally {
+      googleSave.disabled = false;
+      googleSave.textContent = gsLabel;
     }
   });
 

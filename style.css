@@ -349,6 +349,9 @@ input::placeholder { color: var(--muted-2); }
   margin: 16px 0 4px;
 }
 
+/* Ghalti wala message — laal, taaki user ko foran nazar aaye. */
+.status.error { color: var(--red); font-weight: 600; }
+
 /* ---------- Room ---------- */
 .room-head {
   display: flex;

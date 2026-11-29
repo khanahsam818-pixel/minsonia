@@ -106,6 +106,10 @@ var SPEAKING_THRESHOLD = 0.08;
 
 var joinCompleted = false;  // joiner ko host ka 'welcome' mila ya nahi
 var reactionTimer = null;
+var joinWatchdog = null;  // join ke baad host ka jawab na aaye to room se nikaalo
+var lastRoomAction = null; // 'create' | 'join' — banner ke Retry button ke liye
+var MIC_TIMEOUT_MS = 15000; // mic permission ka jawab na aaye to itne mein haar maano
+var VOICE_PROBE_TIMEOUT_MS = 10000;
 
 /* ---------------- DOM helpers ---------------- */
 
@@ -129,7 +133,92 @@ function setLandingStatus(msg) { $('landing-status').textContent = msg || ''; }
 function setRoomStatus(msg) { $('room-status').textContent = msg || ''; }
 
 function setButtonsDisabled(disabled) {
-  ['btn-create', 'btn-join'].forEach(function (id) { $(id).disabled = disabled; });
+  ['btn-create', 'btn-join'].forEach(function (id) { var b = $(id); if (b) b.disabled = disabled; });
+  if (!disabled) resetActionButtons();
+}
+
+/* Room action ke waqt button par spinner + "ban raha hai…" — taaki user ko
+   foran nazar aaye ke click kaam kar gaya. Sirf grey-out karne se lagta hai
+   button marr gaya (SUGO rule: har tap par foran visible feedback). */
+function setActionBusy(kind, busy) {
+  var active = $(kind === 'create' ? 'btn-create' : 'btn-join');
+  var other = $(kind === 'create' ? 'btn-join' : 'btn-create');
+  if (active) {
+    if (busy) {
+      if (!active.dataset.label) active.dataset.label = active.textContent;
+      active.innerHTML = '<span class="spinner"></span> ' + (kind === 'create' ? 'Room ban raha hai…' : 'Room dhoond rahe hain…');
+    } else {
+      active.textContent = active.dataset.label || (kind === 'create' ? 'Room Banao' : 'Join Karo');
+    }
+  }
+  [active, other].forEach(function (b) { if (b) b.disabled = busy; });
+}
+
+function resetActionButtons() {
+  setActionBusy('create', false);
+  setActionBusy('join', false);
+}
+
+/* Bara, saaf banner — chhoti status line ke saath-saath. Progress (sunehri)
+   ya error (laal). Error par Retry button bhi, taaki user ko dobara form
+   bharna na pare. Banner dikhte hi scroll karo taaki phone par nazar aaye. */
+function showActionBanner(msg, kind, showRetry) {
+  var banner = $('action-banner');
+  if (!banner) { setLandingStatus(msg); return; }
+  var text = $('action-banner-text');
+  if (text) text.textContent = msg || '';
+  banner.classList.remove('hidden', 'error', 'progress');
+  banner.classList.add(kind === 'error' ? 'error' : 'progress');
+  var retry = $('btn-action-retry');
+  if (retry) retry.classList.toggle('hidden', !showRetry);
+  try { banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { /* ignore */ }
+}
+
+function hideActionBanner() {
+  var banner = $('action-banner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function roomActionFailed(kind, msg) {
+  lastRoomAction = kind;
+  resetActionButtons();
+  setLandingStatus(msg);
+  showActionBanner(msg, 'error', true);
+}
+
+function retryRoomAction() {
+  hideActionBanner();
+  if (lastRoomAction === 'join') joinRoom();
+  else if (lastRoomAction === 'create') createRoom();
+}
+
+/* Voice server (PeerJS cloud) reachable hai ya nahi — page khulte hi check
+   karo, taaki user ko Room Banao dabane ke baad 10 second wait karke pata
+   na chale. Sirf early warning hai: HTTPS reachable hona WSS ki guarantee
+   nahi, is liye wording naram rakhi hai. */
+function showVoiceBanner(msg) {
+  var banner = $('voice-banner');
+  if (!banner) return;
+  var text = $('voice-banner-text');
+  if (text) text.textContent = msg || '';
+  banner.classList.remove('hidden');
+}
+
+function hideVoiceBanner() {
+  var banner = $('voice-banner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function probeVoiceServer() {
+  if (typeof fetch !== 'function' || typeof AbortController === 'undefined') return;
+  var ctrl = new AbortController();
+  var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { /* ignore */ } }, VOICE_PROBE_TIMEOUT_MS);
+  fetch('https://0.peerjs.com/', { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
+    .then(function () { clearTimeout(timer); hideVoiceBanner(); })
+    .catch(function () {
+      clearTimeout(timer);
+      showVoiceBanner('Voice server se connection slow ya band lag raha hai — room banane mein waqt lag sakta hai. Internet check karo.');
+    });
 }
 
 /* ---------------- Audio: mic + speaking detection ---------------- */
@@ -257,6 +346,10 @@ function updateRoomCount() {
   if (!el) return;
   var n = Object.keys(participants).length;
   el.textContent = n + (n === 1 ? ' banda' : ' log');
+  /* Akele ho to agla step saaf dikhao (SUGO rule: hamesha ek clear next
+     action) — warna khaali room mein user sochta rehta hai "ab kya karun?" */
+  var hint = $('room-empty-hint');
+  if (hint) hint.classList.toggle('hidden', n !== 1);
 }
 
 function addParticipant(peerId, name, uid) {
@@ -403,6 +496,7 @@ function handleMessage(fromId, msg) {
   if (msg.type === 'welcome') {
     /* I joined: host sent the full participant list. Connect to each. */
     joinCompleted = true;
+    if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
     if (typeof msg.topic === 'string' && msg.topic) {
       topic = msg.topic;
       var rt = $('room-topic');
@@ -525,8 +619,27 @@ function onHostLost() {
 }
 
 function tryClaimHost() {
-  var hp = new Peer(hostPeerId(roomCode));
+  var hp;
+  try {
+    hp = new Peer(hostPeerId(roomCode));
+  } catch (e) {
+    setRoomStatus('Naya host nahi ban saka — page dobara kholo ya room dobara banao.');
+    return;
+  }
+  var opened = false;
+  /* FIX: host claim atak jaye to user "naya host chuna ja raha hai…" par
+     hamesha na phanse — 10 second mein timeout + saaf message. */
+  var claimTimer = setTimeout(function () {
+    if (!opened) {
+      hp._msDead = true;
+      try { hp.destroy(); } catch (e) { /* ignore */ }
+      setRoomStatus('Naya host nahi ban saka — internet check karo aur dobara try karo.');
+    }
+  }, 10000);
   hp.on('open', function () {
+    if (hp._msDead) return;
+    opened = true;
+    clearTimeout(claimTimer);
     hostPeer = hp;
     isHost = true;
     currentHostId = hostPeerId(roomCode);
@@ -550,6 +663,7 @@ function tryClaimHost() {
   });
   hp.on('error', function (err) {
     if (err && err.type === 'unavailable-id') {
+      clearTimeout(claimTimer);
       try { hp.destroy(); } catch (e) { /* ignore */ }
       /* Koi aur pehle host ban gaya — foran purane (mar chuke) host se
          connect karne ki koshish mat karo; naye host ke 'new-host'
@@ -557,6 +671,11 @@ function tryClaimHost() {
       setTimeout(function () {
         if (!isHost && roomCode && peer) connectToHost();
       }, 1500);
+    } else if (err) {
+      /* FIX: pehle ye error khamoshi se nigal liya jata tha (setupHostPeer
+         ka no-op handler) — ab user ko wajah dikhao. */
+      clearTimeout(claimTimer);
+      setRoomStatus('Host badalne mein masla — dobara try karo.');
     }
   });
 }
@@ -573,6 +692,45 @@ function getMic() {
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: false
   });
+}
+
+/* FIX 29 Nov 2026: getUserMedia ka koi timeout nahi hota — agar phone par
+   permission prompt atak jaye / ignore ho jaye to promise kabhi settle nahi
+   hota aur buttons hamesha ke liye disable rehte hain (user ki report:
+   "click ho raha hai, koi movement nahi"). 15 second mein jawab na aaye to
+   haar maano, buttons wapas on karo, aur saaf wajah batao. Late aane wala
+   mic foran band kar do taaki mic khula na rahe. */
+function getMicWithTimeout() {
+  var timeoutErr = { name: 'MicTimeout' };
+  var timer;
+  var timeoutPromise = new Promise(function (_, reject) {
+    timer = setTimeout(function () { reject(timeoutErr); }, MIC_TIMEOUT_MS);
+  });
+  var micPromise = getMic().then(function (stream) {
+    clearTimeout(timer);
+    return stream;
+  }, function (err) {
+    clearTimeout(timer);
+    throw err;
+  });
+  return Promise.race([micPromise, timeoutPromise]).catch(function (err) {
+    if (err === timeoutErr) {
+      micPromise.then(function (stream) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
+      }).catch(function () { /* ignore */ });
+    }
+    throw err;
+  });
+}
+
+function micErrorMessage(err) {
+  if (!err) return 'Mic nahi mila — mic check karo aur dobara try karo.';
+  if (err.name === 'NotAllowedError') return 'Mic ki permission allow karo — browser ke prompt mein Allow dabao.';
+  if (err.name === 'NotSupportedError') return 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.';
+  if (err.name === 'NotFoundError') return 'Koi mic nahi mila — phone ka mic check karo.';
+  if (err.name === 'NotReadableError') return 'Mic kisi aur app ne pakda hua hai — woh app band kar ke dobara try karo.';
+  if (err.name === 'MicTimeout') return 'Mic ki permission ka jawab nahi mila — browser ke upar wale prompt mein Allow dabao, ya page dobara kholo.';
+  return 'Mic nahi mila — mic check karo aur dobara try karo.';
 }
 
 function enterRoomUI() {
@@ -694,15 +852,18 @@ async function submitReport() {
 
 function peerJsReady() {
   if (typeof Peer !== 'undefined') return true;
-  setLandingStatus('Voice system load nahi hua — page dobara kholo (internet slow ho sakta hai).');
+  var msg = 'Voice system load nahi hua — page dobara kholo (internet slow ho sakta hai).';
+  setLandingStatus(msg);
+  showActionBanner(msg, 'error', true);
   setButtonsDisabled(false);
   return false;
 }
 
 function createRoom() {
+  lastRoomAction = 'create';
   if (!peerJsReady()) return;
   if (!micAvailable()) {
-    setLandingStatus('Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
+    roomActionFailed('create', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
     return;
   }
   myName = sanitizeName($('create-name').value) || 'Mehman';
@@ -710,22 +871,27 @@ function createRoom() {
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
   topic = ($('create-topic').value || '').trim() || 'MinSonia Room';
   localStorage.setItem('minsonia-name', myName);
+  setActionBusy('create', true);
   setLandingStatus('Mic ki permission maang rahe hain…');
-  setButtonsDisabled(true);
+  showActionBanner('Mic ki permission maang rahe hain…', 'progress', false);
 
-  getMic().then(function (stream) {
+  getMicWithTimeout().then(function (stream) {
     localStream = stream;
     isHost = true;
     joinCompleted = true;
     setLandingStatus('Room ban raha hai…');
-    tryCreateHostPeer(0);
+    showActionBanner('Room ban raha hai…', 'progress', false);
+    /* new Peer() sync throw bhi ho sakta hai (e.g. browser mein WebRTC hi
+       nahi) — use yahin pakdo, warna ghalat "Mic nahi mila" message aata hai. */
+    try {
+      tryCreateHostPeer(0);
+    } catch (e) {
+      try { if (localStream) localStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) { /* ignore */ }
+      localStream = null;
+      roomActionFailed('create', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
+    }
   }).catch(function (err) {
-    setButtonsDisabled(false);
-    setLandingStatus('Mic nahi mila: ' + (err && err.name === 'NotAllowedError'
-      ? 'browser mein mic ki permission allow karo.'
-      : (err && err.name === 'NotSupportedError'
-        ? 'mic ke liye secure connection (HTTPS) chahiye — link https se kholo.'
-        : 'mic check karo aur dobara try karo.')));
+    roomActionFailed('create', micErrorMessage(err));
   });
 }
 
@@ -735,13 +901,23 @@ function tryCreateHostPeer(attempt) {
   roomCode = generateRoomCode();
   myPeerId = hostPeerId(roomCode);
   currentHostId = myPeerId;
-  var p = new Peer(myPeerId);
+  var p;
+  try {
+    p = new Peer(myPeerId);
+  } catch (e) {
+    /* Caller (createRoom) isko pakadta hai — yahan dobara mat chhupao. */
+    throw e;
+  }
   peer = p;
   setupPeer(p, false);
   var opened = false;
   p.on('open', function () {
+    /* FIX: 10s timeout ke baad late 'open' aaye to destroyed peer par room
+       mat kholo — warna user nakli room mein baith jata hai. */
+    if (p._msDead) return;
     opened = true;
     setButtonsDisabled(false);
+    hideActionBanner();
     saveRecentRoom(roomCode);
     setRoomStatus('Room ban gaya — link copy kar ke doston ko bhejo.');
     enterRoomUI();
@@ -754,18 +930,19 @@ function tryCreateHostPeer(attempt) {
   });
   setTimeout(function () {
     if (!opened && peer === p) {
+      p._msDead = true;
       try { p.destroy(); } catch (e) { /* ignore */ }
       peer = null;
-      setButtonsDisabled(false);
-      setLandingStatus('Room nahi ban saka — dobara try karo.');
+      roomActionFailed('create', 'Room nahi ban saka — internet slow hai ya voice server band hai. Dobara try karo.');
     }
   }, 10000);
 }
 
 function joinRoom() {
+  lastRoomAction = 'join';
   if (!peerJsReady()) return;
   if (!micAvailable()) {
-    setLandingStatus('Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
+    roomActionFailed('join', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
     return;
   }
   myName = sanitizeName($('join-name').value) || 'Mehman';
@@ -773,51 +950,71 @@ function joinRoom() {
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
   var code = ($('join-code').value || '').trim().toUpperCase();
   if (!isValidRoomCode(code)) {
-    setLandingStatus('Sahi room code likho — jaise MEHFIL-1234.');
+    roomActionFailed('join', 'Sahi room code likho — jaise MEHFIL-1234.');
     return;
   }
   roomCode = code;
   topic = 'MinSonia Room';
   joinCompleted = false;
   localStorage.setItem('minsonia-name', myName);
+  setActionBusy('join', true);
   setLandingStatus('Room dhoond rahe hain…');
-  setButtonsDisabled(true);
+  showActionBanner('Room dhoond rahe hain…', 'progress', false);
 
-  getMic().then(function (stream) {
+  getMicWithTimeout().then(function (stream) {
     localStream = stream;
     isHost = false;
     myPeerId = makePeerId(roomCode);
     currentHostId = hostPeerId(roomCode);
-    peer = new Peer(myPeerId);
-    setupPeer(peer, false);
+    var p;
+    try {
+      p = new Peer(myPeerId);
+    } catch (e) {
+      try { localStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) { /* ignore */ }
+      localStream = null;
+      roomActionFailed('join', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
+      return;
+    }
+    peer = p;
+    setupPeer(p, false);
     var opened = false;
-    peer.on('open', function () {
+    p.on('open', function () {
+      /* FIX: timeout ke baad late 'open' aaye to destroyed peer par room mat kholo. */
+      if (p._msDead) return;
       opened = true;
       connectToHost();
       setButtonsDisabled(false);
+      hideActionBanner();
       saveRecentRoom(roomCode);
       enterRoomUI();
       setRoomStatus('Host se connect ho rahe hain…');
+      /* FIX: peer khul gaya lekin host ne 'welcome' na bheja to user khaali
+         room mein hamesha ke liye phans jata tha — 10 second mein jawab na
+         aaye to room se nikaal kar saaf wajah batao. */
+      if (joinWatchdog) clearTimeout(joinWatchdog);
+      joinWatchdog = setTimeout(function () {
+        if (!joinCompleted && peer) {
+          leaveRoom('Host se jawab nahi mila — room band ho gaya ho sakta hai. Code dobara check karo ya dobara try karo.');
+        }
+      }, 10000);
     });
     setTimeout(function () {
-      if (!opened && peer) {
-        try { peer.destroy(); } catch (e) { /* ignore */ }
+      if (!opened && peer === p) {
+        p._msDead = true;
+        try { p.destroy(); } catch (e) { /* ignore */ }
         peer = null;
-        setButtonsDisabled(false);
-        setLandingStatus('Room se connect nahi ho saka — internet check kar ke dobara try karo.');
+        roomActionFailed('join', 'Room se connect nahi ho saka — internet check kar ke dobara try karo.');
       }
     }, 10000);
   }).catch(function (err) {
-    setButtonsDisabled(false);
-    setLandingStatus('Mic nahi mila: ' + (err && err.name === 'NotAllowedError'
-      ? 'browser mein mic ki permission allow karo.'
-      : (err && err.name === 'NotSupportedError'
-        ? 'mic ke liye secure connection (HTTPS) chahiye — link https se kholo.'
-        : 'mic check karo aur dobara try karo.')));
+    roomActionFailed('join', micErrorMessage(err));
   });
 }
 
 function leaveRoom(notice) {
+  if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
+  hideActionBanner();
+  resetActionButtons();
   broadcast({ type: 'bye' });
   try {
     if (localStream) localStream.getTracks().forEach(function (t) { t.stop(); });
@@ -857,6 +1054,9 @@ function leaveRoom(notice) {
   history.replaceState(null, '', location.pathname);
   showScreen('landing');
   setLandingStatus(notice || '');
+  /* Kick / host-na-mila jaisi wajah bhi banner mein dikhao — chhoti line
+     phone par nazar nahi aati. */
+  if (notice) showActionBanner(notice, 'error', false);
 }
 
 /* ---------------- Controls ---------------- */
@@ -955,6 +1155,17 @@ if (typeof document !== 'undefined') {
       $('join-name').value = savedName;
     }
     showRecentRoom();
+    /* Voice server check — page khulte hi (user ko Room Banao ke baad pata
+       na chale ke server band hai). */
+    probeVoiceServer();
+    var voiceRecheck = $('btn-voice-recheck');
+    if (voiceRecheck) voiceRecheck.addEventListener('click', function () {
+      hideVoiceBanner();
+      probeVoiceServer();
+    });
+    /* Action banner ka Retry button — aakhri room action dobara chalao. */
+    var actionRetry = $('btn-action-retry');
+    if (actionRetry) actionRetry.addEventListener('click', retryRoomAction);
 
     /* Dono naam wale boxes ek hi naam hain — ek mein likho, doosre mein khud aa jaye. */
     var createName = $('create-name'), joinName = $('join-name');

@@ -56,7 +56,11 @@ function setAuthBarState(state) {
   var out = $('auth-bar-signed-out');
   var inn = $('auth-bar-signed-in');
   if (loading) loading.style.display = (state === 'loading') ? '' : 'none';
-  if (out) out.style.display = (state === 'signed-out') ? '' : 'none';
+  /* FIX 29 Nov 2026: 'loading' mein bhi Login button dikhao — user auth
+     screen khol sake bina SDK ka wait kiye (SUGO rule: entry kabhi slow
+     dependency par na ruke). Submit handler pehle se batata hai ke accounts
+     load ho rahe hain; dono buttons ek saath kabhi nahi dikhte. */
+  if (out) out.style.display = (state === 'signed-out' || state === 'loading') ? '' : 'none';
   if (inn) inn.style.display = (state === 'signed-in') ? '' : 'none';
 }
 

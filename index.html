@@ -54,10 +54,12 @@ label:first-of-type { margin-top: 0; }
 .login-note { color: var(--muted); font-size: 13px; text-align: center; max-width: 560px; margin: 22px auto 0; line-height: 1.6; }
 </style>
 <!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
-<link rel="stylesheet" href="style.css">
-<script src="peerjs.min.js" defer></script>
-<script src="firebase-config.js" defer></script>
-<script src="utils.js" defer></script>
+<!-- ?v=... cache-buster: har deploy par version badhao taaki phone par purani
+     cached file na chale (user ko lagta hai fix aaya hi nahi). -->
+<link rel="stylesheet" href="style.css?v=20261129d">
+<script src="peerjs.min.js?v=20261129d" defer></script>
+<script src="firebase-config.js?v=20261129d" defer></script>
+<script src="utils.js?v=20261129d" defer></script>
 </head>
 <body>
 
@@ -66,7 +68,9 @@ label:first-of-type { margin-top: 0; }
     <div class="logo"><span class="logo-mark">M</span><span class="logo-text">MinSonia</span></div>
     <div class="auth-bar">
       <span id="auth-bar-loading" class="auth-loading"><span class="spinner"></span>Loading…</span>
-      <span id="auth-bar-signed-out" style="display:none"><button id="btn-show-login" class="btn small ghost">Login / Sign Up</button></span>
+      <!-- Login button shuru se dikhta hai (JS hide karega jab zaroorat ho) —
+           taaki user auth screen khol sake bina SDK ka wait kiye. -->
+      <span id="auth-bar-signed-out"><button id="btn-show-login" class="btn small ghost">Login / Sign Up</button></span>
       <span id="auth-bar-signed-in" style="display:none">
         <span class="user-chip"><span id="user-chip-avatar" class="chip-avatar">?</span><span id="user-chip-name">—</span></span>
         <button id="btn-logout" class="btn small ghost">Logout</button>
@@ -78,6 +82,10 @@ label:first-of-type { margin-top: 0; }
   <div id="firebase-load-error" class="load-error" style="display:none">
     <span>Internet slow hai — Firebase load nahi hua.</span>
     <button id="btn-retry-firebase" class="btn small" type="button">Dobara Try Karo</button>
+  </div>
+  <div id="voice-banner" class="voice-banner hidden">
+    <span id="voice-banner-text"></span>
+    <button id="btn-voice-recheck" class="btn small" type="button">Dobara Check Karo</button>
   </div>
 </header>
 
@@ -132,6 +140,11 @@ label:first-of-type { margin-top: 0; }
     </div>
 
     <p id="landing-status" class="status" role="status"></p>
+
+    <div id="action-banner" class="action-banner hidden" role="status">
+      <span id="action-banner-text"></span>
+      <button id="btn-action-retry" class="btn small hidden" type="button">Dobara Try Karo</button>
+    </div>
 
     <p class="login-note">Login karo to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute / kick / lock) use kar sakte ho. Room ki baat-cheet save nahi hoti, koi recording nahi — sirf doston wali 1-to-1 chat save hoti hai.</p>
 
@@ -266,6 +279,8 @@ label:first-of-type { margin-top: 0; }
 
     <div id="participants" class="participants" aria-live="polite"></div>
 
+    <p id="room-empty-hint" class="hint center hidden">Abhi tum akele ho — <strong>Link Copy Karo</strong> dabao aur doston ko WhatsApp par bhejo.</p>
+
     <div class="controls">
       <button id="btn-mute" class="btn big" type="button">Mic Band Karo</button>
       <button id="btn-chat-toggle" class="btn big ghost" type="button">Chat Dikhao</button>
@@ -313,7 +328,7 @@ label:first-of-type { margin-top: 0; }
   <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi. 16+ ke liye hai.</p>
 </footer>
 
-<script src="app.js"></script>
-<script type="module" src="firebase-app.js"></script>
+<script src="app.js?v=20261129d"></script>
+<script type="module" src="firebase-app.js?v=20261129d"></script>
 </body>
 </html>

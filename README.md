@@ -90,6 +90,29 @@ GitHub Pages HTTPS par hota hai, is liye doston ke phone par mic bina masle ke c
 - **PeerJS free cloud par depend karta hai.** Agar PeerJS cloud down ho, rooms nahi banenge. Ye free tier ki limit hai — apna signalling server (PeerJS Server, free aur self-hosted) baad mein lagaya ja sakta hai.
 - **Mic ke liye HTTPS ya localhost chahiye.** Plain `http://` site par phone ka mic nahi chalega — is liye GitHub Pages (HTTPS) use karo.
 
+## Room fix round (29 Nov 2026 ~20:45)
+
+User ne report kiya: Room Banao dabao to click hota hai magar kuchh aage nahi badhta. Headless Chromium se poora click-through test kiya (fake mic) — ye bugs mile aur fix hue:
+- **CRITICAL — Mic permission ka jawab na aaye to hamesha atak jata tha:** `getUserMedia()` ka koi timeout nahi hota — phone par prompt ignore/atak jaye to promise kabhi settle nahi hota, buttons hamesha disable rehte, status chhoti line par atka rehta. Ab: **15 second ka mic timeout** — jawab na aaye to buttons wapas on + saaf wajah ("browser ke upar wale prompt mein Allow dabao, ya page dobara kholo") + Retry button. Late aane wala mic foran band kar diya jata hai.
+- **Join karne par host jawab na de to khaali room mein phansna:** peer khul jata tha lekin host ka `welcome` kabhi na aata to user room UI mein hamesha rehta. Ab: **10 second ka join watchdog** — jawab na aaye to room se nikaal kar wajah batao.
+- **Late 'open' race:** 10s timeout peer destroy kar deta tha, lekin late `open` event phir bhi destroyed peer par room khol deta tha (nakli room). Ab: `_msDead` guard — timeout ke baad ka `open` ignore.
+- **Host migration atak sakta tha:** `tryClaimHost` par na timeout tha, na error message (errors khamoshi se nigal liye jate the). Ab: 10s timeout + saaf message.
+- **Ghalat message:** `new Peer()` throw hone par "Mic nahi mila" dikhta tha (user mic check karta rehta). Ab: alag message — "Voice system nahi khul saka — Chrome update karo ya Chrome se kholo."
+- **Mic errors alag-alag:** NotFoundError (koi mic nahi) aur NotReadableError (mic kisi aur app ne pakda) ke apne saaf messages.
+- **Progress nazar hi nahi aata tha:** button sirf grey hota tha, label wahi rehta tha, status chhoti line mein tha. Ab: button par spinner + "Room ban raha hai…", bara banner (progress sunehri / error laal) jo nazar aate hi scroll hota hai, aur error par **Dobara Try Karo** button (form dobara bharna nahi parta).
+- **Voice server ka early warning:** page khulte hi `https://0.peerjs.com/` check — reachable na ho to banner ("Voice server se connection slow ya band lag raha hai") + Dobara Check Karo. Sirf warning hai, HTTPS reachable hona WSS ki guarantee nahi.
+- **Login button SDK ka wait karta tha:** Firebase SDK slow load hone par auth bar par sirf "Loading…" dikhta tha — Login dabana hi nahi jata tha. Ab: Login button shuru se dikhta hai; SDK load hone se pehle dabao to auth screen khul kar batata hai "Accounts load ho rahe hain — thoda wait karo…". (SUGO rule: entry kabhi slow dependency par na ruke.)
+- **Akele room mein agla step nahi dikhta tha:** ab 1 bande par hint — "Abhi tum akele ho — Link Copy Karo dabao aur doston ko WhatsApp par bhejo."
+- **Cache-buster:** sab local files par `?v=20261129d` — **har deploy par version badhao** (index.html mein 6 jagah), warna phone par purani cached file chalti rehti hai aur user ko lagta hai fix aaya hi nahi.
+- **Test:** 11 headless-Chromium scenarios (fake mic) — mic hang, mic denied, Peer throw, PeerJS unreachable (create+join), join watchdog, in-room controls (mute/chat/reaction/copy/leave), CSS blocked, voice probe, slow-SDK entry — sab PASS. Signup E2E dobara verify (T0–T3 PASS). Test username is dafa: `tst951894` — orphan users+usernames docs Console se delete karne hain (rules client delete nahi dete).
+- **Abhi bhi real-phone test chahiye:** 2-phone voice test (PeerJS success path is VM par test nahi ho sakta — sandbox `wss://0.peerjs.com` block karta hai).
+
+## SUGO patterns adopted (fresh research 29 Nov 2026 — blog.sugo.com + reviews)
+
+SUGO ki smoothness ki asal wajah: **5-second registration** (download se sunne tak 1 minute se kam), **themed rooms ka grid** (music/emotions/games/regional), **listener-first entry** (pehle suno, phir "join-seat" se bolo), **clear roles** (host/speaker/listener), **icebreaker prompts** (khaamoshi na ho), **har tap par foran feedback**, **visible safety controls** (report/mute/block).
+- **Adopt kiya (clean versions):** har tap par foran visible feedback (spinner/label/banner); guest bina account ke room mein aa sakta hai (listen-first jaisa); roles saaf (host badge, speaking highlight, mic state); topic chips + room topic = icebreaker; safety controls har tile par; akele room mein clear next step (invite hint); early connection warning.
+- **Deliberately NAHI liya:** coins/gifts-for-money, stranger discovery/public room grid, PK battles (paise wale), random matching, video calls with strangers, levels/VIP/status, ads. MinSonia friends-first hai — public discovery hamare usool ke khilaf hai.
+
 ## Signup fix (29 Nov 2026 ~20:10)
 
 User ne report kiya: account create karte hain to aage hi nahi badhta — click hota hai magar kuchh nahi hota.

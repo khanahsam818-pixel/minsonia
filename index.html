@@ -3,39 +3,102 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#14110d">
 <title>MinSonia — Doston ke Voice Rooms</title>
 <meta name="description" content="MinSonia: doston aur community ke liye saaf voice rooms. No strangers, no coins, no payments — sirf apne log.">
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e8b64c'/%3E%3Ctext x='32' y='44' font-family='Arial, sans-serif' font-size='36' font-weight='800' text-anchor='middle' fill='%231a1408'%3EM%3C/text%3E%3C/svg%3E">
+<style>
+/* CRITICAL CSS — inline taaki slow connection par bhi page kabhi bina
+   style ke (safed, toota hua) na dikhe. style.css aate hi ye enhance hota hai. */
+:root { --bg:#14110d; --surface:#1f1a14; --surface-2:#2a231b; --border:#3a3126; --text:#f5efe4; --muted:#b3a78f; --gold:#e8b64c; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; line-height: 1.5; min-height: 100vh; }
+.hidden { display: none !important; }
+.topbar { padding: 14px 16px 4px; }
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 860px; margin: 0 auto; }
+.logo { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 800; letter-spacing: .3px; white-space: nowrap; }
+.logo-mark { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 11px; background: linear-gradient(135deg, #f2c96b, #c9932b); color: #1a1408; font-size: 20px; font-weight: 800; flex: 0 0 36px; }
+.tagline { color: var(--muted); font-size: 13px; text-align: center; margin: 8px 0 0; }
+.auth-bar { display: flex; align-items: center; }
+.auth-loading { color: var(--muted); font-size: 13px; display: inline-flex; align-items: center; gap: 8px; }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--gold); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.setup-notice, .load-error { max-width: 560px; margin: 10px auto 0; font-size: 13px; text-align: center; }
+.setup-notice { color: var(--gold); }
+.load-error { color: #f0a196; }
+main { max-width: 860px; margin: 0 auto; padding: 12px 16px 32px; }
+h1 { font-size: 28px; margin: 14px 0 6px; text-align: center; }
+h2 { font-size: 19px; margin: 0 0 12px; }
+.intro { color: var(--muted); text-align: center; max-width: 560px; margin: 0 auto 22px; font-size: 15px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+.btn { display: inline-block; border: none; border-radius: 12px; font-size: 16px; font-weight: 700; cursor: pointer; padding: 13px 20px; min-height: 52px; color: #1a1408; background: var(--gold); }
+.btn.small { min-height: 44px; padding: 10px 14px; font-size: 14px; }
+.btn.ghost { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+.btn.primary { width: 100%; margin-top: 16px; }
+input[type="text"], input[type="password"] { width: 100%; padding: 13px 14px; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; outline: none; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 5px; }
+label:first-of-type { margin-top: 0; }
+.tabs { display: flex; gap: 8px; max-width: 860px; margin: 6px auto 0; padding: 0 16px; }
+.tab { flex: 1; padding: 11px 8px; font-size: 15px; font-weight: 700; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
+.tab.active { color: #1a1408; background: var(--gold); border-color: var(--gold); }
+.hero { margin: 6px 0 26px; }
+.gold-text { color: var(--gold); }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 640px; margin: 0 auto; }
+.step { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 10px; text-align: center; }
+.step-num { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; background: var(--gold); color: #1a1408; font-size: 15px; font-weight: 800; margin-bottom: 8px; }
+.step strong { display: block; font-size: 14px; margin-bottom: 3px; }
+.step span:last-child { display: block; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.load-error { flex-direction: column; align-items: center; gap: 10px; }
+.login-note { color: var(--muted); font-size: 13px; text-align: center; max-width: 560px; margin: 22px auto 0; line-height: 1.6; }
+</style>
+<!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
 <link rel="stylesheet" href="style.css">
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="peerjs.min.js"></script>
 <script src="firebase-config.js"></script>
 <script src="utils.js"></script>
 </head>
 <body>
 
 <header class="topbar">
-  <div class="logo"><span class="logo-mark"></span> MinSonia</div>
-  <div class="tagline">Doston ke voice rooms — saaf, muft, bina coins</div>
-  <div class="auth-bar">
-    <span id="auth-bar-signed-out"><button id="btn-show-login" class="btn small ghost">Login / Sign Up</button></span>
-    <span id="auth-bar-signed-in" class="hidden">
-      <span class="user-chip"><span id="user-chip-avatar" class="chip-avatar">?</span><span id="user-chip-name">—</span></span>
-      <button id="btn-logout" class="btn small ghost">Logout</button>
-    </span>
+  <div class="brand-row">
+    <div class="logo"><span class="logo-mark">M</span><span class="logo-text">MinSonia</span></div>
+    <div class="auth-bar">
+      <span id="auth-bar-loading" class="auth-loading"><span class="spinner"></span>Loading…</span>
+      <span id="auth-bar-signed-out" style="display:none"><button id="btn-show-login" class="btn small ghost">Login / Sign Up</button></span>
+      <span id="auth-bar-signed-in" style="display:none">
+        <span class="user-chip"><span id="user-chip-avatar" class="chip-avatar">?</span><span id="user-chip-name">—</span></span>
+        <button id="btn-logout" class="btn small ghost">Logout</button>
+      </span>
+    </div>
   </div>
-  <p id="firebase-setup-notice" class="setup-notice hidden">Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.</p>
+  <p class="tagline">Doston ke voice rooms — saaf, muft, bina coins</p>
+  <p id="firebase-setup-notice" class="setup-notice" style="display:none">Setup baqi hai — Firebase config lagana hai (README mein steps hain). Guest rooms phir bhi chalenge.</p>
+  <div id="firebase-load-error" class="load-error" style="display:none">
+    <span>Internet slow hai — Firebase load nahi hua.</span>
+    <button id="btn-retry-firebase" class="btn small" type="button">Dobara Try Karo</button>
+  </div>
 </header>
 
 <nav class="tabs" aria-label="Sections">
-  <button id="tab-rooms" class="tab active">Rooms</button>
-  <button id="tab-friends" class="tab">Dost <span id="friends-badge" class="count-badge hidden">0</span></button>
-  <button id="tab-chat" class="tab">Chat</button>
+  <button id="tab-rooms" class="tab active" type="button">Rooms</button>
+  <button id="tab-friends" class="tab" type="button">Dost <span id="friends-badge" class="count-badge hidden">0</span></button>
+  <button id="tab-chat" class="tab" type="button">Chat</button>
 </nav>
 
 <main>
   <!-- ============ LANDING SCREEN (Rooms) ============ -->
   <section id="screen-landing" class="screen">
-    <h1>MinSonia mein khush amdeed</h1>
-    <p class="intro">Apna room banao, link doston ko bhejo, aur baat karo — jaise minsonia mein baithe hon. Koi stranger nahi, koi coins nahi, koi payment nahi.</p>
+    <div class="hero">
+      <h1>Apne log. <span class="gold-text">Apni baat.</span></h1>
+      <p class="intro">MinSonia mein sirf doston ke voice rooms — koi stranger nahi, koi coins nahi, koi payment nahi.</p>
+      <div class="steps">
+        <div class="step"><span class="step-num">1</span><strong>Room banao</strong><span>Topic likho, code milega</span></div>
+        <div class="step"><span class="step-num">2</span><strong>Link share karo</strong><span>WhatsApp par doston ko bhejo</span></div>
+        <div class="step"><span class="step-num">3</span><strong>Baat karo</strong><span>Mic se bolo, chat bhi karo</span></div>
+      </div>
+    </div>
 
     <p class="needs-firebase hidden hint center">Accounts aur doston ke liye Firebase setup chahiye — jab tak setup nahi hota, guest rooms use karo (neeche).</p>
 
@@ -46,7 +109,7 @@
         <input id="create-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="create-topic">Room ka topic</label>
         <input id="create-topic" type="text" maxlength="48" placeholder="e.g. Shaam ki chai aur gupshup" autocomplete="off">
-        <button id="btn-create" class="btn primary">Room Banao</button>
+        <button id="btn-create" class="btn primary" type="button">Room Banao</button>
       </div>
 
       <div class="card">
@@ -55,22 +118,14 @@
         <input id="join-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="join-code">Room code</label>
         <input id="join-code" type="text" maxlength="16" placeholder="e.g. MEHFIL-1234" autocomplete="off" autocapitalize="characters">
-        <button id="btn-join" class="btn primary">Join Karo</button>
+        <button id="btn-join" class="btn primary" type="button">Join Karo</button>
         <p class="hint">Link se aaye ho? Code khud bhar gaya hoga — bas naam likho aur Join Karo dabao.</p>
       </div>
     </div>
 
     <p id="landing-status" class="status" role="status"></p>
 
-    <div class="how">
-      <h2>Kaise kaam karta hai?</h2>
-      <ol>
-        <li><strong>Room banao</strong> — topic likho, room ban gaya.</li>
-        <li><strong>Link share karo</strong> — WhatsApp par doston ko bhejo. Sirf wohi join kar sakta hai jiske paas link ho.</li>
-        <li><strong>Baat karo</strong> — mic se bolo, chat bhi kar sakte ho. Room band karte hi sab khatam — kuch save nahi hota.</li>
-        <li><strong>Login karo</strong> to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute/kick/lock) use kar sakte ho.</li>
-      </ol>
-    </div>
+    <p class="login-note">Login karo to dost add kar sakte ho, 1-to-1 chat kar sakte ho, aur host ke controls (mute / kick / lock) use kar sakte ho. Room band karte hi sab khatam — kuch save nahi hota, koi recording nahi.</p>
   </section>
 
   <!-- ============ AUTH SCREEN ============ -->
@@ -88,17 +143,17 @@
         <input id="auth-username" type="text" maxlength="20" placeholder="e.g. ahsam (chhote harf, 3-20)" autocomplete="off">
         <p class="hint">Username se hi dost tumhe dhoondenge — yehi tumhara invite code bhi hai.</p>
       </div>
-      <button id="btn-auth-submit" class="btn primary">Login Karo</button>
-      <button id="auth-toggle" class="btn ghost linklike">Naya account banao? Sign up karo</button>
+      <button id="btn-auth-submit" class="btn primary" type="button">Login Karo</button>
+      <button id="auth-toggle" class="btn ghost linklike" type="button">Naya account banao? Sign up karo</button>
       <div class="divider">ya</div>
-      <button id="btn-google" class="btn ghost full">Google se Login Karo</button>
+      <button id="btn-google" class="btn ghost full" type="button">Google se Login Karo</button>
       <div id="google-setup" class="hidden">
         <p class="hint">Google login ho gaya — ab apna username chuno (ek dafa hi set hoga):</p>
         <label for="google-display-name">Tumhara naam</label>
         <input id="google-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="google-username">Username chuno</label>
         <input id="google-username" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
-        <button id="btn-google-save" class="btn primary">Profile Banao</button>
+        <button id="btn-google-save" class="btn primary" type="button">Profile Banao</button>
       </div>
       <p id="auth-status" class="status" role="status"></p>
     </div>
@@ -114,7 +169,7 @@
       <label for="friend-search">Username</label>
       <div class="chat-input-row">
         <input id="friend-search" type="text" maxlength="20" placeholder="e.g. ahsam" autocomplete="off">
-        <button id="btn-friend-search" class="btn small">Dhoondo</button>
+        <button id="btn-friend-search" class="btn small" type="button">Dhoondo</button>
       </div>
       <div id="search-result"></div>
       <p id="friends-status" class="status" role="status"></p>
@@ -125,7 +180,7 @@
       <p class="hint">Ye link doston ko bhejo — kholte hi woh tumhe friend request bhej sakenge. Tumhara invite code: <strong id="my-invite-code">@—</strong></p>
       <div class="chat-input-row">
         <input id="my-invite-link" type="text" readonly autocomplete="off">
-        <button id="btn-copy-invite" class="btn small">Copy Karo</button>
+        <button id="btn-copy-invite" class="btn small" type="button">Copy Karo</button>
       </div>
     </div>
 
@@ -160,14 +215,14 @@
   <!-- ============ 1-to-1 CHAT VIEW ============ -->
   <section id="screen-chat-view" class="screen hidden">
     <div class="dm-head">
-      <button id="btn-chat-back" class="btn small ghost">← Wapas</button>
+      <button id="btn-chat-back" class="btn small ghost" type="button">← Wapas</button>
       <h2 id="chat-view-title">Chat</h2>
     </div>
     <div class="card">
       <div id="dm-messages" class="dm-messages"></div>
       <div class="chat-input-row">
         <input id="dm-input" type="text" maxlength="1000" placeholder="Message likho…" autocomplete="off">
-        <button id="btn-dm-send" class="btn small">Bhejo</button>
+        <button id="btn-dm-send" class="btn small" type="button">Bhejo</button>
       </div>
     </div>
   </section>
@@ -180,9 +235,9 @@
         <p class="room-code-line">Code: <strong id="room-code">—</strong> <span id="host-badge" class="badge hidden">Tum host ho</span> <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span></p>
       </div>
       <div class="room-head-btns">
-        <button id="btn-lock" class="btn small ghost hidden">Room Lock Karo</button>
-        <button id="btn-copy" class="btn small">Link Copy Karo</button>
-        <button id="btn-leave" class="btn small danger">Leave Karo</button>
+        <button id="btn-lock" class="btn small ghost hidden" type="button">Room Lock Karo</button>
+        <button id="btn-copy" class="btn small" type="button">Link Copy Karo</button>
+        <button id="btn-leave" class="btn small danger" type="button">Leave Karo</button>
       </div>
     </div>
 
@@ -191,15 +246,15 @@
     <div id="participants" class="participants" aria-live="polite"></div>
 
     <div class="controls">
-      <button id="btn-mute" class="btn big">Mic Band Karo</button>
-      <button id="btn-chat-toggle" class="btn big ghost">Chat Dikhao</button>
+      <button id="btn-mute" class="btn big" type="button">Mic Band Karo</button>
+      <button id="btn-chat-toggle" class="btn big ghost" type="button">Chat Dikhao</button>
     </div>
 
     <div id="chat-panel" class="chat-panel hidden">
       <div id="chat-messages" class="chat-messages"></div>
       <div class="chat-input-row">
         <input id="chat-input" type="text" maxlength="500" placeholder="Message likho…" autocomplete="off">
-        <button id="btn-send" class="btn small">Bhejo</button>
+        <button id="btn-send" class="btn small" type="button">Bhejo</button>
       </div>
     </div>
   </section>
@@ -219,8 +274,8 @@
       <option value="Other">Kuch aur</option>
     </select>
     <div class="modal-btns">
-      <button id="btn-report-submit" class="btn small danger">Report Bhejo</button>
-      <button id="btn-report-cancel" class="btn small ghost">Cancel</button>
+      <button id="btn-report-submit" class="btn small danger" type="button">Report Bhejo</button>
+      <button id="btn-report-cancel" class="btn small ghost" type="button">Cancel</button>
     </div>
     <p id="report-status" class="status" role="status"></p>
   </div>

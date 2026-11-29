@@ -56,10 +56,10 @@ label:first-of-type { margin-top: 0; }
 <!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
 <!-- ?v=... cache-buster: har deploy par version badhao taaki phone par purani
      cached file na chale (user ko lagta hai fix aaya hi nahi). -->
-<link rel="stylesheet" href="style.css?v=20261129d">
-<script src="peerjs.min.js?v=20261129d" defer></script>
-<script src="firebase-config.js?v=20261129d" defer></script>
-<script src="utils.js?v=20261129d" defer></script>
+<link rel="stylesheet" href="style.css?v=20261129e">
+<script src="peerjs.min.js?v=20261129e" defer></script>
+<script src="firebase-config.js?v=20261129e" defer></script>
+<script src="utils.js?v=20261129e" defer></script>
 </head>
 <body>
 
@@ -124,6 +124,13 @@ label:first-of-type { margin-top: 0; }
           <button type="button" class="chip" data-topic="Cricket talk">Cricket</button>
           <button type="button" class="chip" data-topic="Study group">Study Group</button>
           <button type="button" class="chip" data-topic="Mehfil">Mehfil</button>
+        </div>
+        <label>Room theme</label>
+        <div class="theme-pick" aria-label="Room theme chuno">
+          <button type="button" class="chip theme-pick-chip selected" data-theme="chai">☕ Chai Shaam</button>
+          <button type="button" class="chip theme-pick-chip" data-theme="raat">🌙 Raat</button>
+          <button type="button" class="chip theme-pick-chip" data-theme="mehfil">✨ Mehfil</button>
+          <button type="button" class="chip theme-pick-chip" data-theme="garage">🏎️ Garage</button>
         </div>
         <button id="btn-create" class="btn primary" type="button">Room Banao</button>
       </div>
@@ -261,17 +268,34 @@ label:first-of-type { margin-top: 0; }
     </div>
   </section>
 
-  <!-- ============ ROOM SCREEN ============ -->
-  <section id="screen-room" class="screen hidden">
+  <!-- ============ ROOM SCREEN (v2 — seat grid, throne, themes, toolbar) ============ -->
+  <section id="screen-room" class="screen hidden" data-theme="chai">
     <div class="room-head">
-      <div>
-        <h2 id="room-topic">Room</h2>
-        <p class="room-code-line">Code: <strong id="room-code" title="Copy karne ke liye dabao">—</strong> <span id="room-count" class="badge">1 banda</span> <span id="host-badge" class="badge hidden">Tum host ho</span> <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span></p>
+      <div class="room-head-top">
+        <div class="room-title-wrap">
+          <h2 id="room-topic">Room</h2>
+          <p class="room-code-line">Room ID: <strong id="room-code" title="Copy karne ke liye dabao">—</strong> · <span id="room-theme-label">Chai Shaam</span></p>
+        </div>
+        <div class="room-head-right">
+          <span id="points-pill" class="points-pill" title="Dosti Points — sirf mazak ke liye, kabhi paise se nahi">🏆 <span id="room-points">0</span></span>
+          <button id="btn-leave-top" class="btn small ghost" type="button" title="Room chhodo">⏻</button>
+        </div>
+      </div>
+      <div class="room-head-row">
+        <div id="room-avatars" class="room-avatars" aria-label="Room mein kaun hai"></div>
+        <span id="room-count" class="badge">0 / 8</span>
+        <span id="host-badge" class="badge hidden">Tum host ho</span>
+        <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span>
+      </div>
+      <div id="room-theme-row" class="room-theme-row hidden">
+        <span class="hint">Theme:</span>
+        <button type="button" class="chip theme-chip" data-theme="chai">☕ Chai Shaam</button>
+        <button type="button" class="chip theme-chip" data-theme="raat">🌙 Raat</button>
+        <button type="button" class="chip theme-chip" data-theme="mehfil">✨ Mehfil</button>
+        <button type="button" class="chip theme-chip" data-theme="garage">🏎️ Garage</button>
       </div>
       <div class="room-head-btns">
         <button id="btn-lock" class="btn small ghost hidden" type="button">Room Lock Karo</button>
-        <button id="btn-copy" class="btn small" type="button">Link Copy Karo</button>
-        <button id="btn-leave" class="btn small danger" type="button">Leave Karo</button>
       </div>
     </div>
 
@@ -281,24 +305,33 @@ label:first-of-type { margin-top: 0; }
 
     <p id="room-empty-hint" class="hint center hidden">Abhi tum akele ho — <strong>Link Copy Karo</strong> dabao aur doston ko WhatsApp par bhejo.</p>
 
-    <div class="controls">
-      <button id="btn-mute" class="btn big" type="button">Mic Band Karo</button>
-      <button id="btn-chat-toggle" class="btn big ghost" type="button">Chat Dikhao</button>
-    </div>
-
-    <div class="reactions" aria-label="Reactions">
-      <button type="button" class="btn small ghost reaction-btn" data-reaction="👏">👏</button>
-      <button type="button" class="btn small ghost reaction-btn" data-reaction="❤️">❤️</button>
-      <button type="button" class="btn small ghost reaction-btn" data-reaction="😂">😂</button>
-    </div>
     <div id="reaction-toast" class="reaction-toast hidden" aria-live="polite"></div>
 
-    <div id="chat-panel" class="chat-panel hidden">
+    <div id="chat-panel" class="chat-panel">
       <div id="chat-messages" class="chat-messages"></div>
       <div class="chat-input-row">
         <input id="chat-input" type="text" maxlength="500" placeholder="Message likho…" autocomplete="off">
         <button id="btn-send" class="btn small" type="button">Bhejo</button>
       </div>
+    </div>
+
+    <div id="emoji-picker" class="emoji-picker hidden" aria-label="Reaction chuno">
+      <button type="button" class="reaction-btn" data-reaction="👏">👏</button>
+      <button type="button" class="reaction-btn" data-reaction="❤️">❤️</button>
+      <button type="button" class="reaction-btn" data-reaction="😂">😂</button>
+      <button type="button" class="reaction-btn" data-reaction="🎉">🎉</button>
+      <button type="button" class="reaction-btn" data-reaction="🔥">🔥</button>
+      <button type="button" class="reaction-btn" data-reaction="👍">👍</button>
+      <button type="button" class="reaction-btn" data-reaction="🎤">🎤</button>
+      <button type="button" class="reaction-btn" data-reaction="🎶">🎶</button>
+    </div>
+
+    <div id="room-toolbar" class="room-toolbar">
+      <button id="btn-emoji" class="tb-btn" type="button"><span class="tb-ico">😊</span><span class="tb-label">Emoji</span></button>
+      <button id="btn-chat-toggle" class="tb-btn" type="button"><span class="tb-ico">💬</span><span class="tb-label">Chat</span><span id="chat-badge" class="tb-badge hidden">0</span></button>
+      <button id="btn-mute" class="tb-btn tb-mic" type="button"><span class="tb-ico">🎙️</span><span class="tb-label">Mic Band Karo</span></button>
+      <button id="btn-copy" class="tb-btn" type="button"><span class="tb-ico">🔗</span><span class="tb-label">Invite</span></button>
+      <button id="btn-leave" class="tb-btn tb-leave" type="button"><span class="tb-ico">⏻</span><span class="tb-label">Leave</span></button>
     </div>
   </section>
 </main>
@@ -328,7 +361,7 @@ label:first-of-type { margin-top: 0; }
   <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi. 16+ ke liye hai.</p>
 </footer>
 
-<script src="app.js?v=20261129d"></script>
-<script type="module" src="firebase-app.js?v=20261129d"></script>
+<script src="app.js?v=20261129e"></script>
+<script type="module" src="firebase-app.js?v=20261129e"></script>
 </body>
 </html>

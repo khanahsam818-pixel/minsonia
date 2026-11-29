@@ -3,6 +3,8 @@
    ----------------------------------------------------------------------------
    HOW IT WORKS (no server of our own, 100% free):
    - Signalling goes through the free PeerJS cloud (0.peerjs.com).
+   - PeerJS library is SELF-HOSTED (peerjs.min.js, v1.5.4) — voice
+     rooms do not depend on a third-party CDN loading fast.
    - Voice is WebRTC mesh audio: every peer streams its mic directly to every
      other peer. Best for small rooms (4-8 people).
    - Discovery: the room creator's Peer ID IS the host ID
@@ -619,7 +621,15 @@ async function submitReport() {
   }
 }
 
+function peerJsReady() {
+  if (typeof Peer !== 'undefined') return true;
+  setLandingStatus('Voice system load nahi hua — page dobara kholo (internet slow ho sakta hai).');
+  setButtonsDisabled(false);
+  return false;
+}
+
 function createRoom() {
+  if (!peerJsReady()) return;
   myName = sanitizeName($('create-name').value) || 'Mehman';
   readIdentityFromBridge();
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
@@ -650,6 +660,7 @@ function createRoom() {
 }
 
 function joinRoom() {
+  if (!peerJsReady()) return;
   myName = sanitizeName($('join-name').value) || 'Mehman';
   readIdentityFromBridge();
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);

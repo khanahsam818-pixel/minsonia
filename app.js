@@ -111,6 +111,17 @@ var lastRoomAction = null; // 'create' | 'join' — banner ke Retry button ke li
 var MIC_TIMEOUT_MS = 15000; // mic permission ka jawab na aaye to itne mein haar maano
 var VOICE_PROBE_TIMEOUT_MS = 10000;
 
+/* ---------------- Room v2 — seats, themes, points ------------------------- */
+var SEAT_COUNT = 8;         // mesh voice 4-8 logon ke liye best hai
+var seatOf = {};            // peerId -> seat number (1..8)
+var joinOrder = [];         // peerIds join hone ki order mein (seat assignment)
+var roomTheme = 'chai';     // 'chai' | 'raat' | 'mehfil' | 'garage'
+var selectedTheme = 'chai'; // create form mein chuna hua theme
+var myPhoto = '';           // meri profile photo (Google photoURL)
+var chatUnread = 0;
+var pointsTimer = null;
+var THEME_NAMES = { chai: 'Chai Shaam', raat: 'Raat', mehfil: 'Mehfil', garage: 'Garage' };
+
 /* ---------------- DOM helpers ---------------- */
 
 function $(id) { return document.getElementById(id); }
@@ -276,16 +287,21 @@ function avatarLetter(name) {
   return (name || '?').trim().charAt(0).toUpperCase() || '?';
 }
 
-function addTile(peerId, name, isMe) {
+function addTile(peerId, name, isMe, photo) {
   if (tiles[peerId]) return tiles[peerId];
   var tile = document.createElement('div');
-  tile.className = 'tile' + (isMe ? ' me' : '');
+  tile.className = 'tile seat' + (isMe ? ' me' : '');
   tile.dataset.peerId = peerId;
+  var avImg = photo
+    ? '<img src="' + escapeHtml(photo) + '" alt="" onerror="this.remove()">'
+    : '';
   tile.innerHTML =
-    '<div class="avatar">' + escapeHtml(avatarLetter(name)) + '</div>' +
+    '<div class="crown" aria-hidden="true">👑</div>' +
+    '<div class="avatar">' + avImg + '<span>' + escapeHtml(avatarLetter(name)) + '</span></div>' +
     '<div class="pname">' + escapeHtml(name) + (isMe ? ' (Tum)' : '') + '</div>' +
     '<div class="pstate">' + (isMe ? (muted ? 'Mic band hai' : 'Bol rahe ho') : 'Connected') + '</div>' +
-    '<div class="vol-wrap"><div class="vol"></div></div>';
+    '<div class="vol-wrap"><div class="vol"></div></div>' +
+    '<div class="seat-num"></div>';
   $('participants').appendChild(tile);
   tiles[peerId] = tile;
   refreshTileActions(tile, peerId);
@@ -324,6 +340,9 @@ function refreshHostButtons() {
   var canLock = isHost && fb && fb.user;
   var lockBtn = $('btn-lock');
   if (lockBtn) lockBtn.classList.toggle('hidden', !canLock);
+  /* Theme sirf host badal sakta hai. */
+  var themeRow = $('room-theme-row');
+  if (themeRow) themeRow.classList.toggle('hidden', !isHost);
   updateLockBadge();
 }
 
@@ -341,28 +360,128 @@ function removeTile(peerId) {
   delete remoteStreams[peerId];
 }
 
+/* ---------------- Room v2 — seat grid ------------------------------------- */
+/* Seat assignment: host hamesha Seat 1 (takht), baaki join order mein 2..8.
+   Khaali seats grid mein '+' (invite) ya lock dikhati hain — room kabhi
+   khaali form nahi lagta. */
+function reassignSeats() {
+  joinOrder = joinOrder.filter(function (id) { return participants[id]; });
+  var hostId = currentHostId || '';
+  var seq = [];
+  joinOrder.forEach(function (id) { if (id === hostId) seq.unshift(id); else seq.push(id); });
+  seatOf = {};
+  seq.forEach(function (id, i) { seatOf[id] = Math.min(i + 1, SEAT_COUNT); });
+  renderSeats();
+}
+
+function renderSeats() {
+  var box = $('participants');
+  if (!box) return;
+  var occupied = {};
+  Object.keys(seatOf).forEach(function (id) { occupied[seatOf[id]] = id; });
+  var frag = document.createDocumentFragment();
+  for (var s = 1; s <= SEAT_COUNT; s++) {
+    var pid = occupied[s];
+    if (pid && tiles[pid]) {
+      var tile = tiles[pid];
+      var num = tile.querySelector('.seat-num');
+      if (num) num.textContent = 'Seat ' + s;
+      tile.classList.toggle('seat-host', pid === currentHostId);
+      frag.appendChild(tile);
+    } else {
+      var ph = document.createElement('div');
+      ph.className = 'tile seat ' + (roomLocked ? 'seat-locked' : 'seat-open');
+      ph.dataset.seat = s;
+      ph.innerHTML = roomLocked
+        ? '<div class="seat-plus">🔒</div><div class="seat-state">Locked</div><div class="seat-num">Seat ' + s + '</div>'
+        : '<div class="seat-plus">+</div><div class="seat-state">Khaali</div><div class="seat-num">Seat ' + s + '</div>';
+      frag.appendChild(ph);
+    }
+  }
+  /* innerHTML='' tile elements ko destroy nahi karta (tiles map mein
+     references hain) — audio elements bhi salamat rehte hain. */
+  box.innerHTML = '';
+  box.appendChild(frag);
+  updateRoomCount();
+}
+
+function renderRoomAvatars() {
+  var box = $('room-avatars');
+  if (!box) return;
+  var ids = joinOrder.filter(function (id) { return participants[id]; }).slice(0, 5);
+  box.innerHTML = ids.map(function (id) {
+    var p = participants[id];
+    var img = p.photo ? '<img src="' + escapeHtml(p.photo) + '" alt="" onerror="this.remove()">' : '';
+    return '<span class="ravatar" title="' + escapeHtml(p.name) + '">' + img + '<span>' + escapeHtml(avatarLetter(p.name)) + '</span></span>';
+  }).join('');
+}
+
 function updateRoomCount() {
   var el = $('room-count');
   if (!el) return;
   var n = Object.keys(participants).length;
-  el.textContent = n + (n === 1 ? ' banda' : ' log');
+  el.textContent = n + ' / ' + SEAT_COUNT;
   /* Akele ho to agla step saaf dikhao (SUGO rule: hamesha ek clear next
      action) — warna khaali room mein user sochta rehta hai "ab kya karun?" */
   var hint = $('room-empty-hint');
   if (hint) hint.classList.toggle('hidden', n !== 1);
+  renderRoomAvatars();
 }
 
-function addParticipant(peerId, name, uid) {
-  participants[peerId] = { id: peerId, name: name, uid: uid || '' };
-  addTile(peerId, name, peerId === myPeerId);
-  updateRoomCount();
+function addParticipant(peerId, name, uid, photo) {
+  var isNew = !participants[peerId];
+  participants[peerId] = { id: peerId, name: name, uid: uid || '', photo: photo || '' };
+  if (isNew) joinOrder.push(peerId);
+  addTile(peerId, name, peerId === myPeerId, photo);
+  reassignSeats();
 }
 
 function removeParticipant(peerId) {
   delete participants[peerId];
   delete connections[peerId];
   removeTile(peerId);
-  updateRoomCount();
+  reassignSeats();
+}
+
+/* ---------------- Room v2 — themes + Dosti Points ------------------------- */
+function applyRoomTheme() {
+  var sec = $('screen-room');
+  if (sec) sec.setAttribute('data-theme', roomTheme);
+  var label = $('room-theme-label');
+  if (label) label.textContent = THEME_NAMES[roomTheme] || 'Chai Shaam';
+  document.querySelectorAll('.theme-chip').forEach(function (c) {
+    c.classList.toggle('selected', c.getAttribute('data-theme') === roomTheme);
+  });
+  document.querySelectorAll('.theme-pick-chip').forEach(function (c) {
+    c.classList.toggle('selected', c.getAttribute('data-theme') === selectedTheme);
+  });
+}
+
+function setRoomTheme(theme, broadcastIt) {
+  if (!THEME_NAMES[theme]) return;
+  roomTheme = theme;
+  applyRoomTheme();
+  if (broadcastIt) broadcast({ type: 'room-theme', theme: theme });
+}
+
+/* Dosti Points — sirf mazak ke liye, is phone par save. Kabhi khareede
+   nahi ja sakte, kabhi koi feature unlock nahi karte (SUGO ke Points jaisa
+   dikhe, coins jaisa kaam bilkul nahi). */
+function getPoints() {
+  try { return parseInt(localStorage.getItem('minsonia-points') || '0', 10) || 0; } catch (e) { return 0; }
+}
+function addPoints(n) {
+  var p = getPoints() + n;
+  try { localStorage.setItem('minsonia-points', String(p)); } catch (e) { /* ignore */ }
+  var el = $('room-points');
+  if (el) el.textContent = p;
+}
+
+function updateChatBadge() {
+  var b = $('chat-badge');
+  if (!b) return;
+  b.classList.toggle('hidden', chatUnread === 0);
+  b.textContent = chatUnread > 99 ? '99+' : String(chatUnread);
 }
 
 /* ---------------- Chat UI ---------------- */
@@ -378,6 +497,25 @@ function addChatMessage(name, text, mine) {
     '<span>' + escapeHtml(text) + '</span>';
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  /* Chat band ho to toolbar par badge dikhao (SUGO ka 99+ jaisa). */
+  if (!mine) {
+    var panel = $('chat-panel');
+    if (panel && panel.classList.contains('hidden')) {
+      chatUnread++;
+      updateChatBadge();
+    }
+  }
+}
+
+/* Room khulte hi chat ke upar Saaf Baat + Share — SUGO ki tarah chat room
+   ki jaan hai, chhupa hua option nahi. */
+function addRoomSystemMessages() {
+  var box = $('chat-messages');
+  if (!box || box.querySelector('.chat-sys')) return;
+  var sys = document.createElement('div');
+  sys.className = 'chat-sys';
+  sys.innerHTML = 'Saaf Baat: sirf dost, koi gandi baat nahi — tang kare to Report karo. Share the room to get more people to join <button id="btn-share-pill" class="btn small" type="button">Share</button>';
+  box.appendChild(sys);
 }
 
 /* ---------------- PeerJS wiring ---------------- */
@@ -443,6 +581,7 @@ function handleHello(conn, msg) {
   if (!isHost) return;
   var name = (msg && msg.name) || 'Mehman';
   var uid = (msg && msg.uid) || '';
+  var photo = (msg && msg.photo) || '';
   var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
   if (roomLocked) {
     var allowed = !!uid && fb && fb.isFriend && fb.isFriend(uid)
@@ -455,9 +594,9 @@ function handleHello(conn, msg) {
     try { conn.send({ type: 'join-denied', reason: 'blocked' }); } catch (e) { /* ignore */ }
     return;
   }
-  addParticipant(conn.peer, name, uid);
-  try { conn.send({ type: 'welcome', peers: Object.values(participants), topic: topic, locked: roomLocked }); } catch (e) { /* ignore */ }
-  broadcast({ type: 'peer-joined', peer: { id: conn.peer, name: name, uid: uid } });
+  addParticipant(conn.peer, name, uid, photo);
+  try { conn.send({ type: 'welcome', peers: Object.values(participants), topic: topic, locked: roomLocked, theme: roomTheme }); } catch (e) { /* ignore */ }
+  broadcast({ type: 'peer-joined', peer: { id: conn.peer, name: name, uid: uid, photo: photo } });
 }
 
 function wireDataConnection(conn, isHostPeer) {
@@ -502,11 +641,15 @@ function handleMessage(fromId, msg) {
       var rt = $('room-topic');
       if (rt) rt.textContent = topic;
     }
+    if (typeof msg.theme === 'string' && THEME_NAMES[msg.theme]) {
+      roomTheme = msg.theme;
+      applyRoomTheme();
+    }
     roomLocked = !!msg.locked;
     updateLockBadge();
     (msg.peers || []).forEach(function (p) {
       if (p.id === myPeerId) return;
-      addParticipant(p.id, p.name, p.uid);
+      addParticipant(p.id, p.name, p.uid, p.photo);
       maybeConnectTo(p.id);
     });
     setRoomStatus('Room mein aa gaye — ' + Object.keys(participants).length + ' log hain.');
@@ -515,9 +658,11 @@ function handleMessage(fromId, msg) {
   } else if (msg.type === 'reaction') {
     showReaction(msg.name || 'Kisi ne', msg.emoji || '👏');
   } else if (msg.type === 'peer-joined') {
-    addParticipant(msg.peer.id, msg.peer.name, msg.peer.uid);
+    addParticipant(msg.peer.id, msg.peer.name, msg.peer.uid, msg.peer.photo);
     maybeConnectTo(msg.peer.id);
     setRoomStatus(msg.peer.name + ' room mein aa gaya — ' + Object.keys(participants).length + ' log hain.');
+  } else if (msg.type === 'room-theme') {
+    if (typeof msg.theme === 'string') setRoomTheme(msg.theme, false);
   } else if (msg.type === 'peer-left') {
     removeParticipant(msg.peerId);
     setRoomStatus(Object.keys(participants).length + ' log room mein hain.');
@@ -525,6 +670,8 @@ function handleMessage(fromId, msg) {
     addChatMessage(msg.name, msg.text);
   } else if (msg.type === 'new-host') {
     currentHostId = msg.hostId;
+    reassignSeats();
+    refreshHostButtons();
     connectToHost();
   } else if (msg.type === 'join-denied') {
     leaveRoom(msg.reason === 'blocked'
@@ -537,6 +684,7 @@ function handleMessage(fromId, msg) {
   } else if (msg.type === 'room-lock') {
     roomLocked = !!msg.locked;
     updateLockBadge();
+    renderSeats();
     setRoomStatus(msg.locked
       ? 'Host ne room lock kar diya — ab sirf friends join kar sakte hain.'
       : 'Host ne room unlock kar diya.');
@@ -601,7 +749,7 @@ function connectToHost() {
   wireDataConnection(conn, false);
   conn.on('open', function () {
     hostConn = conn;
-    conn.send({ type: 'hello', name: myName, uid: myUid, username: myUsername });
+    conn.send({ type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto });
   });
 }
 
@@ -656,6 +804,7 @@ function tryClaimHost() {
       broadcast({ type: 'room-lock', locked: false });
     }
     refreshHostButtons();
+    reassignSeats();
     broadcast({ type: 'new-host', hostId: currentHostId });
     setRoomStatus(wasLocked
       ? 'Tum ab host ho — host badalte hi room unlock ho gaya hai, dobara lock kar sakte ho.'
@@ -737,13 +886,31 @@ function enterRoomUI() {
   $('room-topic').textContent = topic || 'MinSonia Room';
   $('room-code').textContent = roomCode;
   $('host-badge').classList.toggle('hidden', !isHost);
+  applyRoomTheme();
   showScreen('room');
-  addParticipant(myPeerId, myName, myUid);
+  addParticipant(myPeerId, myName, myUid, myPhoto);
   var myTile = tiles[myPeerId];
   if (myTile && localStream) attachAnalyser(myPeerId, localStream, myTile);
   refreshHostButtons();
+  /* Room v2: chat hamesha khuli dikhao + Saaf Baat/Share + Dosti Points. */
+  var panel = $('chat-panel');
+  if (panel) panel.classList.remove('hidden');
+  addRoomSystemMessages();
+  addPoints(5);
+  if (pointsTimer) clearInterval(pointsTimer);
+  pointsTimer = setInterval(function () { if (peer) addPoints(1); }, 60000);
   var url = location.pathname + '?room=' + roomCode;
   history.replaceState(null, '', url);
+}
+
+/* Mic button ka label + rang — toolbar button mein label span hota hai. */
+function setMuteBtn() {
+  var btn = $('btn-mute');
+  if (!btn) return;
+  var label = btn.querySelector('.tb-label');
+  if (label) label.textContent = muted ? 'Mic Chalu Karo' : 'Mic Band Karo';
+  else btn.textContent = muted ? 'Mic Chalu Karo' : 'Mic Band Karo';
+  btn.classList.toggle('muted-state', muted);
 }
 
 /* ---------------- Host controls (Phase 1a) ---------------- */
@@ -752,6 +919,7 @@ function readIdentityFromBridge() {
   var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
   myUid = (fb && fb.user) ? fb.user.uid : '';
   myUsername = (fb && fb.user) ? fb.user.username : '';
+  myPhoto = (fb && fb.user && fb.user.photoURL) || '';
 }
 
 /* Host kisi ka mic band kare — target khud apna mic band karta hai
@@ -776,8 +944,7 @@ function forceMuteByHost() {
   if (!localStream || muted) return;
   muted = true;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = false; });
-  var btn = $('btn-mute');
-  if (btn) { btn.textContent = 'Mic Chalu Karo'; btn.classList.add('muted-state'); }
+  setMuteBtn();
   var myTile = tiles[myPeerId];
   if (myTile) {
     var state = myTile.querySelector('.pstate');
@@ -796,6 +963,7 @@ function toggleRoomLock() {
   roomLocked = !roomLocked;
   broadcast({ type: 'room-lock', locked: roomLocked });
   updateLockBadge();
+  renderSeats();
   var btn = $('btn-lock');
   if (btn) btn.textContent = roomLocked ? 'Room Unlock Karo' : 'Room Lock Karo';
   setRoomStatus(roomLocked
@@ -870,6 +1038,7 @@ function createRoom() {
   readIdentityFromBridge();
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
   topic = ($('create-topic').value || '').trim() || 'MinSonia Room';
+  roomTheme = selectedTheme; // host ne jo theme chuna, wahi room ka theme
   localStorage.setItem('minsonia-name', myName);
   setActionBusy('create', true);
   setLandingStatus('Mic ki permission maang rahe hain…');
@@ -1013,6 +1182,7 @@ function joinRoom() {
 
 function leaveRoom(notice) {
   if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
+  if (pointsTimer) { clearInterval(pointsTimer); pointsTimer = null; }
   hideActionBanner();
   resetActionButtons();
   broadcast({ type: 'bye' });
@@ -1038,15 +1208,19 @@ function leaveRoom(notice) {
   remoteStreams = {};
   tiles = {};
   analysers = {};
+  seatOf = {};
+  joinOrder = [];
+  roomTheme = 'chai';
+  chatUnread = 0;
+  updateChatBadge();
+  var picker = $('emoji-picker');
+  if (picker) picker.classList.add('hidden');
   $('participants').innerHTML = '';
   $('chat-messages').innerHTML = '';
   /* Agle room ke liye UI reset — warna purana mute/lock/chat state reh jata. */
-  var muteBtn = $('btn-mute');
-  if (muteBtn) { muteBtn.textContent = 'Mic Band Karo'; muteBtn.classList.remove('muted-state'); }
+  setMuteBtn();
   var chatPanel = $('chat-panel');
   if (chatPanel) chatPanel.classList.add('hidden');
-  var chatToggle = $('btn-chat-toggle');
-  if (chatToggle) chatToggle.textContent = 'Chat Dikhao';
   var lockBtn = $('btn-lock');
   if (lockBtn) lockBtn.textContent = 'Room Lock Karo';
   showRecentRoom();
@@ -1065,9 +1239,7 @@ function toggleMute() {
   if (!localStream) return;
   muted = !muted;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = !muted; });
-  var btn = $('btn-mute');
-  btn.textContent = muted ? 'Mic Chalu Karo' : 'Mic Band Karo';
-  btn.classList.toggle('muted-state', muted);
+  setMuteBtn();
   var myTile = tiles[myPeerId];
   if (myTile) {
     var state = myTile.querySelector('.pstate');
@@ -1099,6 +1271,7 @@ function showReaction(name, emoji) {
 function sendReaction(emoji) {
   if (!peer) return;
   showReaction(myName + ' (Tum)', emoji);
+  addPoints(1);
   broadcast({ type: 'reaction', name: myName, emoji: emoji });
 }
 
@@ -1195,7 +1368,36 @@ if (typeof document !== 'undefined') {
         if (t) { t.value = chip.getAttribute('data-topic') || ''; t.focus(); }
       });
     });
-    /* Aakhri room dobara join karo. */
+    /* Room v2 — theme chuno (create form). */
+    document.querySelectorAll('.theme-pick-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        selectedTheme = chip.getAttribute('data-theme') || 'chai';
+        document.querySelectorAll('.theme-pick-chip').forEach(function (c) {
+          c.classList.toggle('selected', c === chip);
+        });
+      });
+    });
+    /* Room v2 — host room ke andar theme badal sakta hai. */
+    document.querySelectorAll('.theme-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        if (!isHost) return;
+        setRoomTheme(chip.getAttribute('data-theme') || 'chai', true);
+      });
+    });
+    /* Room v2 — emoji picker kholo/band karo. */
+    var emojiBtn = $('btn-emoji');
+    if (emojiBtn) emojiBtn.addEventListener('click', function () {
+      var picker = $('emoji-picker');
+      if (picker) picker.classList.toggle('hidden');
+    });
+    /* Room v2 — upar wala exit button bhi room chhode. */
+    var leaveTop = $('btn-leave-top');
+    if (leaveTop) leaveTop.addEventListener('click', function () { leaveRoom(); });
+    /* Room v2 — chat ke Share pill se invite link copy karo. */
+    var chatBox = $('chat-messages');
+    if (chatBox) chatBox.addEventListener('click', function (e) {
+      if (e.target && e.target.id === 'btn-share-pill') copyInviteLink();
+    });
     var rejoinBtn = $('btn-rejoin');
     if (rejoinBtn) rejoinBtn.addEventListener('click', function () {
       var last = '';
@@ -1207,10 +1409,12 @@ if (typeof document !== 'undefined') {
         setLandingStatus('Aakhri room ka code bhar gaya — bas Join Karo dabao.');
       }
     });
-    /* Reactions. */
+    /* Reactions — bhejte hi picker band kar do. */
     document.querySelectorAll('.reaction-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         sendReaction(btn.getAttribute('data-reaction') || '👏');
+        var picker = $('emoji-picker');
+        if (picker) picker.classList.add('hidden');
       });
     });
     /* Report modal Escape se bhi band ho. */
@@ -1230,8 +1434,13 @@ if (typeof document !== 'undefined') {
     $('report-modal').addEventListener('click', function (e) {
       if (e.target === this) closeReportModal();
     });
-    /* Host action buttons on participant tiles (event delegation). */
+    /* Seat clicks + host action buttons (event delegation). */
     $('participants').addEventListener('click', function (e) {
+      /* Room v2 — khaali seat par tap = invite link copy karo. */
+      var open = e.target.closest('.seat-open');
+      if (open) { copyInviteLink(); return; }
+      var locked = e.target.closest('.seat-locked');
+      if (locked) { setRoomStatus('Room locked hai — sirf host ke friends join kar sakte hain.'); return; }
       var btn = e.target.closest('button[data-host-act]');
       if (!btn) return;
       var act = btn.getAttribute('data-host-act');
@@ -1248,7 +1457,10 @@ if (typeof document !== 'undefined') {
     $('btn-chat-toggle').addEventListener('click', function () {
       var panel = $('chat-panel');
       panel.classList.toggle('hidden');
-      this.textContent = panel.classList.contains('hidden') ? 'Chat Dikhao' : 'Chat Chhupao';
+      /* Chat kholte hi unread badge saaf karo. */
+      if (!panel.classList.contains('hidden')) { chatUnread = 0; updateChatBadge(); }
+      var picker = $('emoji-picker');
+      if (picker) picker.classList.add('hidden');
     });
     /* Enter key in the join code box joins the room. */
     $('join-code').addEventListener('keydown', function (e) {

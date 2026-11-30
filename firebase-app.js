@@ -23,6 +23,7 @@ window.MinSoniaFB = window.MinSoniaFB || {
   user: null,              // { uid, email, displayName, username } ya null
   friends: new Set(),      // friend uids (cache)
   blocked: new Set(),      // blocked uids (cache)
+  fs: null,                // Firestore API (load hone par bharta hai — rooms signalling)
   isFriend: function (uid) { return !!uid && this.friends.has(uid); },
   isBlocked: function (uid) { return !!uid && this.blocked.has(uid); },
   reportUser: function () { return Promise.reject(new Error('Firebase setup baqi hai.')); }
@@ -155,6 +156,17 @@ async function loadFirebase() {
     fbApp = F.initializeApp(window.MINISONIA_FIREBASE_CONFIG);
     fbAuth = F.getAuth(fbApp);
     fbDb = F.getFirestore(fbApp);
+    /* Rooms (app.js) ke liye Firestore API — Firestore signalling (voice)
+       is se chalta hai. SDK load na ho to fs null rehta hai aur rooms
+       PeerJS fallback par chalte hain. */
+    FB.fs = {
+      db: fbDb,
+      collection: F.collection, doc: F.doc, getDoc: F.getDoc,
+      setDoc: F.setDoc, addDoc: F.addDoc, updateDoc: F.updateDoc,
+      deleteDoc: F.deleteDoc, query: F.query, where: F.where,
+      orderBy: F.orderBy, limit: F.limit, onSnapshot: F.onSnapshot,
+      serverTimestamp: F.serverTimestamp, runTransaction: F.runTransaction
+    };
     await F.setPersistence(fbAuth, F.browserLocalPersistence);
     FB.configured = true;
     hideSetupNotice();

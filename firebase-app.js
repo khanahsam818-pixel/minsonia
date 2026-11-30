@@ -1011,15 +1011,46 @@ function wireUI() {
   if (searchBtn) searchBtn.addEventListener('click', doSearchUser);
   var searchInput = $('friend-search');
   if (searchInput) searchInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearchUser(); });
+  /* Mobile-safe copy: pehle clipboard API, phir focus+select wala fallback.
+     Kamyabi par hi "copy ho gaya" bolo — nakam ho to link select kar do
+     taaki user long-press se khud copy kar sake. */
+  function copyTextFb(text) {
+    function fallback() {
+      return new Promise(function (resolve) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try { ta.setSelectionRange(0, ta.value.length); } catch (e) { /* ignore */ }
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        ta.remove();
+        resolve(!!ok);
+      });
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }).catch(fallback);
+    }
+    return fallback();
+  }
   var copyInvite = $('btn-copy-invite');
   if (copyInvite) copyInvite.addEventListener('click', function () {
     var link = $('my-invite-link');
     var url = link ? link.value : '';
     if (!url) return;
-    function done() { setFriendsStatus('Invite link copy ho gaya — WhatsApp par bhej do.'); }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(done).catch(function () { done(); });
-    } else { done(); }
+    copyTextFb(url).then(function (ok) {
+      if (ok) setFriendsStatus('Invite link copy ho gaya — WhatsApp par bhej do.');
+      else {
+        setFriendsStatus('Auto-copy nahi hua — link ko select kar ke khud copy karo.');
+        if (link) { link.focus(); link.select(); }
+      }
+    });
   });
 
   /* Friends list actions (event delegation). */

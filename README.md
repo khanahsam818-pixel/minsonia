@@ -179,3 +179,30 @@ Ahsam ne Room v2 ka screenshot bheja: **Invite aur Share dabane par kuchh nahi h
 - **Headless Chromium full suite (390px, stub Peer + fake mic): 29/29 PASS × 3 modes = 87 checks** — clipboard normal, clipboard band (fallback), copy poori tarah fail (imaandaar warning). Invite/Share/seat/code/hint sab sheet kholte hain, WhatsApp wa.me link sahi, toast scroll ke neeche bhi nazar aata hai, mic toggle, reactions, chat, theme, join + welcome, join watchdog (dead room se wapas), landing buttons, tabs, friends invite copy.
 - **Firebase e2e (real SDK 10.12.2, LIVE project):** signup A+B PASS, duplicate username → USERNAME_TAKEN + no orphan PASS, username search PASS — **lekin F5 friend request send FAIL (permission-denied)** — upar wala rules bug. Rules publish ke baad F5–F11 (request → accept → friendship + chat → DM bhejo/parho → seen → stranger block) dobara chalane hain.
 - **Orphan test docs (Console se delete karne hain):** usernames `tsta173640`, `tstb173640`, `tpa994274`, `tpb994274` (+ unke users docs) aur 1 pending friendRequest (probe A → probe B). Auth users script ne khud delete kar diye.
+
+## Slow-net room fix (30 Nov 2026 ~05:09)
+
+Ahsam ka screenshot: **Room Banao dabane par "Room nahi ban saka" do baar dikha** (status line + laal banner, ek hi jumla) — uska net 0.35 KB/s tha.
+
+**Asal wajah (code + live check se sabit):**
+- **Voice server band NAHI tha** — `https://0.peerjs.com/` VM se 0.7s mein 200 deta hai. Masla uska net tha.
+- **10 second ka timeout bahut chhota tha.** `new Peer()` ka wss handshake 0.35 KB/s par 10s se zyada leta hai — room banne se pehle hi timeout maar deta tha.
+- **Message do baar is liye dikha:** `roomActionFailed()` ek hi text `setLandingStatus()` aur `showActionBanner()` dono mein daalta tha — dono aas-paas hain, is liye screenshot mein ek hi jumla do jagah nazar aaya.
+- **Mic leak:** timeout par `localStream` band nahi hota tha (mic khula rehta tha) aur `joinCompleted` true reh jata tha.
+- **Socket error par 10s tak khamoshi:** `setupPeer` ka error handler sirf status line badalta tha, jabke user "Room ban raha hai…" dekhta rehta tha.
+
+**Fixes (iss round mein):**
+- **Timeout 10s → 30s** (`PEER_OPEN_TIMEOUT_MS`) — create, join aur host-claim (migration) teeno mein. **10s par progress:** "Abhi bhi connect ho rahe hain — net slow hai, thoda aur wait karo…" — user ko pata chalta hai kaam ho raha hai.
+- **Message ab sirf EK jagah:** `showActionBanner()` status line khaali kar deta hai — banner hi feedback channel hai. `roomActionFailed` / `peerJsReady` / create-join progress se duplicate `setLandingStatus` hataya.
+- **Socket/server error par foran fail:** `setupPeer` ka generic error ab banner + retry dikhata hai aur peer destroy + mic band kar deta hai (transient `disconnected`/`socket-closed` par timeout ko faisla karne diya — PeerJS khud reconnect karta hai).
+- **Mic leak band:** timeout/fast-fail par `stopLocalStream()` + `joinCompleted = false`.
+- **Join watchdog 10s → 20s** (`JOIN_WELCOME_TIMEOUT_MS`) — slow net par host ka 'welcome' der se aa sakta hai.
+- **Cache-buster `?v=20261130b`** (6 URLs).
+
+**Tests (iss round — headless Chromium, stub Peer + fake mic, 390px): 21/21 PASS**
+- `slow15` (5/5): 15s handshake par room khulta hai (pehle 10s timeout par fail hota), 12s par progress text, mic ON.
+- `never` (7/7): 30s par ek hi error banner (status khaali), retry button, mic band, **Dobara Try Karo se room khul jata hai**.
+- `sockerr` (5/5): socket-error par <6s mein fast fail, ek hi message, mic band.
+- `join-never` (4/4): join bhi 30s par ek hi banner + retry.
+- **Regression — purana full suite: 28/29** (Invite/Share, seats, throne, themes, chat, reactions, lock, leave sab PASS). Sirf T23 (join watchdog) ka 11s wait ab 20s watchdog se match nahi karta — alag se verify kiya: watchdog 20s par dead room se nikaalta hai (PASS).
+- ⚠️ VM par asli PeerJS voice test nahi ho sakta (wss blocked) — **Ahsam ko slow net par dobara try karna hai** (aur behtar ho to Wi-Fi par): room 30s tak wait karega, phir saaf wajah + retry.

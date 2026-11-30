@@ -206,3 +206,32 @@ Ahsam ka screenshot: **Room Banao dabane par "Room nahi ban saka" do baar dikha*
 - `join-never` (4/4): join bhi 30s par ek hi banner + retry.
 - **Regression — purana full suite: 28/29** (Invite/Share, seats, throne, themes, chat, reactions, lock, leave sab PASS). Sirf T23 (join watchdog) ka 11s wait ab 20s watchdog se match nahi karta — alag se verify kiya: watchdog 20s par dead room se nikaalta hai (PASS).
 - ⚠️ VM par asli PeerJS voice test nahi ho sakta (wss blocked) — **Ahsam ko slow net par dobara try karna hai** (aur behtar ho to Wi-Fi par): room 30s tak wait karega, phir saaf wajah + retry.
+
+## Peer-retry + ICE fix (30 Nov 2026 ~06:51)
+
+Ahsam ne dobara try kiya to phir bhi room nahi bana — naya single error: **"Voice server se connection nahi ho saka — internet check karo ya Wi-Fi try karo."** (net 1.00 KB/s).
+
+**Asal wajah (code + live check se sabit):**
+- **Voice server band NAHI tha** — `wss://0.peerjs.com/peerjs` par WebSocket handshake VM se **HTTP 101 Switching Protocols** deta hai, aur `https://0.peerjs.com/peerjs/id` 0.5s mein fresh ID deta hai. PeerJS Cloud status page bhi 100% uptime dikhata hai.
+- **Pehle error par foran haar maan lete the.** Naya error `setupPeer` ke fast-fail branch se aaya tha — matlab PeerJS ne 'open' se pehle hi koi error emit ki (socket-error / server-error / network jaisi). 30s timeout ka mauqa hi nahi mila. Ahsam ke phone par ye pehle bhi hota tha (04:37 par room khula tha — wss uske phone/network par chal chuka hai), is liye wajah transient hai: Cloudflare WAF challenge (0.peerjs.com Cloudflare ke peeche hai; maintainer ne security level badhaya hua hai), network blip, ya stale ID.
+- **Dead TURN bhi mila:** PeerJS library ke default ICE config mein `turn:eu-0/us-0.turn.peerjs.com:3478` hain — **donon NXDOMAIN hain** (DoH se verify kiya; PeerJS ne free TURN relay band kar diya). Signaling par asar nahi, lekin 2-phone calls ka ICE in mare hue hosts par atak sakta hai.
+
+**Fixes (iss round mein):**
+- **Auto-retry (max 3 koshish):** socket-error / server-error / network / timeout / unavailable-id par fresh Peer (create: naya room code; join: wahi code) se dobara try hota hai, 2s gap, progress "Dobara connect ho rahe hain… (koshish 2/3)". Sirf 3 fail ke baad final error. Deterministic errors (invalid-id, browser-incompatible, ssl-unavailable, invalid-key) par foran fail — retry bekaar hai.
+- **Error type message mein:** final error ab `(socket-error)` / `(timeout)` / `(invalid-id)` jaisa type dikhata hai — agle screenshot se asal wajah foran pata chalegi.
+- **ICE config override:** har `new Peer()` ab `{ config: PEER_ICE_CONFIG }` leta hai — sirf Google STUN (3 hosts), **dead PeerJS TURN nahi**. PeerJS `provider.options.config` se RTCPeerConnection banata hai (library source se verify kiya), is liye override asal mein lagta hai.
+- **Mic retry ke dauraan khula rehta hai** (dobara permission nahi maangta); sirf final fail par band hota hai. Leave / naya action pending retry radd kar deta hai (`peerRetryToken`).
+- **Probe timeout 10s → 20s.** Cache-buster `?v=20261130c` (6 URLs).
+
+**Tests (iss round — headless Chromium, stub Peer + fake mic, 390px, `/tmp/minsonia-retrytest/test.js`): 32/32 PASS**
+- T1: socket-error ×2 phir open → room khulta hai (3 Peer instances), mic ON.
+- T2: hamesha socket-error → 3 attempts ke baad ek error `(socket-error)` + Dobara Try Karo, mic band.
+- T3: kabhi open nahi → 3 attempts ke baad `(timeout)`.
+- T4: unavailable-id phir open → room khulta hai.
+- T5: invalid-id → foran fail, sirf 1 attempt, `(invalid-id)`.
+- T6: fast open → room, mic ON ("Bol rahe ho"), leave → landing (regression).
+- T7: Peer ko STUN-only ICE config mila (3 Google STUN, koi turn.peerjs.com nahi, unified-plan).
+- T8: join retry (server-error phir open) → room khulta hai.
+- T9: final fail ke baad Dobara Try Karo se room khulta hai (kul 4 Peer instances).
+- Static: `node --check` sab JS OK, production defaults (30s / 3 attempts / 2s / probe 20s) file se verify, no duplicate IDs, CSS braces balanced, no stale `?v=20261130b`.
+- ⚠️ Honest limit: VM par asli wss voice test nahi ho sakta — **Ahsam ko apne phone par dobara try karna hai**. Agar phir fail ho to screenshot mein error type `(...)` dikhega — wahi asal wajah batayega. Agar retries bhi har baar fail hon to agla step Firebase signaling (Firestore) hai — 0.peerjs.com par inhisaar khatam karne ke liye.

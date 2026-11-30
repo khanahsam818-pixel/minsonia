@@ -143,7 +143,7 @@ User ne kaha: SUGO ke muqable mein abhi bhi boring/unprofessional lagti hai — 
 
 Ahsam ne apne room + SUGO ke room ke screenshots bheje — SUGO ka room game jaisa stage hai, hamara saaf form tha. Room v2 mein stage wala feel laya gaya, **bina coins/strangers/PK/gifts ke**:
 
-- **8 seats grid (4×2):** host hamesha Seat 1 par — sunehra takht + 👑 crown; baaki seats join order mein; khaali seat par **+** tap karo to invite link copy ho jata hai; locked room mein khaali seat par 🔒.
+- **8 seats grid (4×2):** host hamesha Seat 1 par — sunehra takht + 👑 crown; baaki seats join order mein; khaali seat par **+** tap karo to invite sheet khulti hai (link + Copy + WhatsApp); locked room mein khaali seat par 🔒.
 - **4 themes (sirf CSS gradients, koi image nahi):** ☕ Chai Shaam / 🌙 Raat / ✨ Mehfil / 🏎️ Garage — host room banate waqt chunta hai, room ke andar bhi badal sakta hai; joiners ko theme welcome message se milti hai.
 - **Photo avatars:** Google sign-in wale ki photo tile + avatars row mein; photo na ho ya load na ho to letter avatar (fallback).
 - **Sticky bottom toolbar:** 😊 Emoji / 💬 Chat (unread badge ke saath) / 🎙️ Mic / 🔗 Invite / 🚪 Leave — chat panel ab default khula rehta hai.
@@ -155,3 +155,27 @@ Ahsam ne apne room + SUGO ke room ke screenshots bheje — SUGO ka room game jai
 **SUGO se jaan-boojh kar NAHI liya (aur kyun):** paid PK (paise wala muqabla), paid gifts (coin-drain), stranger discovery (sirf dost), levels/VIP (dikhawa), ads (room mein kabhi nahi), Points ka khareedna (hamare points muft + cosmetic).
 
 **Tests (headless Chromium, stub Peer + fake mic — 390px phone viewport): 31/31 PASS, 0 page errors** — 8 seats, host throne Seat 1 + crown, mic ON at open, theme pick + switch, photo avatar (valid photo img, tooti photo letter fallback), mute toggle, emoji picker + reaction + points, unread badge, lock/unlock (5 locked seats), seat tap invite, leave + reset. ⚠️ VM par asli PeerJS voice test nahi ho sakta (wss blocked) — **2 phones se real test abhi bhi zaroori hai** (signup, dost add, chat, asli awaz, host controls).
+
+## Invite/Share fix + full self-test (30 Nov 2026 ~04:45)
+
+Ahsam ne Room v2 ka screenshot bheja: **Invite aur Share dabane par kuchh nahi hota tha.** Headless test se asal wajah mili:
+
+- **Copy kaam kar raha tha — feedback nazar nahi aata tha.** Invite/Share sirf upar wali chhoti `#room-status` line badalte the, jo scroll karne par screen se bahar hoti hai. User neeche toolbar/chat par hota hai — is liye "kuchh nahi hua" lagta tha. (Clipboard write khud sahi URL ke saath call ho raha tha.)
+- **Copy fail hone par bhi "copy ho gaya" keh diya jata tha.** Friends screen ka Copy button clipboard fail hone par bhi success message dikhata tha, aur fallback try hi nahi karta tha. Purana `fallbackCopy` mobile par bina focus/select ke chup chaap fail ho jata hai.
+
+**Fixes (iss round mein):**
+- **Invite sheet (modal):** Invite / Share pill / khaali seat / room code / akele-hint — sab ek hi sheet kholte hain. Sheet khud visible feedback hai (tap karte hi khulti hai), link saamne dikhta hai (fail ho to user long-press se khud copy kar sake), **Copy Karo** + **WhatsApp par Bhejo** (wa.me link prefilled) + **Share…** (navigator.share, jab available ho) buttons.
+- **Robust copy (`copyTextRobust`):** clipboard API → mobile-safe textarea fallback (fixed + focus + select + setSelectionRange) → **Promise<boolean>**: kamyabi par hi "✅ Link copy ho gaya", nakami par "⚠️ Auto-copy nahi hua — link ko daba kar hold karo aur Copy chuno." Jhootha success kabhi nahi.
+- **Room toast:** `#room-status` ke saath-saath ek fixed toast (screen ke neeche, toolbar ke upar) — room ke andar har status message ab scroll ki parwah kiye baghair nazar aata hai (mic/kick/lock/join sab).
+- **Hint theek ki:** "Link Copy Karo dabao" (aisa koi button tha hi nahi) → asal **Invite dabao** button.
+- **Friends screen copy bhi theek:** wahi robust copy + imaandaar message; fail ho to link select kar deta hai.
+
+**CRITICAL — Friend request live mein KABHI bheji hi nahi ja sakti thi (rules bug, live probe se sabit):**
+- `sendFriendRequest` pehle `getDoc(friendships/pairId)` karta hai (ALREADY_FRIENDS check). Dosti na ho to doc maujood hi nahi hota — aur rules mein `resource.data.users` wala read na-maujood doc par **permission-denied** deta hai. Is liye request bhejna hamesha fail hota tha.
+- Wahi masla `chats/{chatId}` read mein tha: `respondRequest` (accept) aur `getOrCreateChat` mein na-maujood chat ka `getDoc` deny hota tha — **accept bhi fail hota**.
+- **Fix (`firestore.rules`):** dono read rules ab doc ID se check karte hain (`request.auth.uid in pairId.split('_')` / `chatId.split('_')`) — pair id hi dono uids hai, doc ho ya na ho rule ek jaisa chalta hai. ⚠️ **Rules file badli hai — Firebase Console mein dobara publish karna ZAROORI hai, warna live mein friend request/accept abhi bhi fail honge.** Publish ke baad dobara e2e test chala kar verify karna hai.
+
+**Tests (iss round — 30 Nov 2026):**
+- **Headless Chromium full suite (390px, stub Peer + fake mic): 29/29 PASS × 3 modes = 87 checks** — clipboard normal, clipboard band (fallback), copy poori tarah fail (imaandaar warning). Invite/Share/seat/code/hint sab sheet kholte hain, WhatsApp wa.me link sahi, toast scroll ke neeche bhi nazar aata hai, mic toggle, reactions, chat, theme, join + welcome, join watchdog (dead room se wapas), landing buttons, tabs, friends invite copy.
+- **Firebase e2e (real SDK 10.12.2, LIVE project):** signup A+B PASS, duplicate username → USERNAME_TAKEN + no orphan PASS, username search PASS — **lekin F5 friend request send FAIL (permission-denied)** — upar wala rules bug. Rules publish ke baad F5–F11 (request → accept → friendship + chat → DM bhejo/parho → seen → stranger block) dobara chalane hain.
+- **Orphan test docs (Console se delete karne hain):** usernames `tsta173640`, `tstb173640`, `tpa994274`, `tpb994274` (+ unke users docs) aur 1 pending friendRequest (probe A → probe B). Auth users script ne khud delete kar diye.

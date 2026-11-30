@@ -141,7 +141,24 @@ function showScreen(name) {
 }
 
 function setLandingStatus(msg) { $('landing-status').textContent = msg || ''; }
-function setRoomStatus(msg) { $('room-status').textContent = msg || ''; }
+/* Room status — chhoti line ke saath-saath toast bhi dikhao, kyunki line
+   room ke upar hoti hai aur user neeche scroll kar ke baithe hote hain
+   (Invite/Share dabane par "kuchh nahi hua" lagta tha — asal mein status
+   upar badal gaya tha, nazar hi nahi aata tha). */
+var roomToastTimer = null;
+function setRoomStatus(msg) {
+  $('room-status').textContent = msg || '';
+  var toast = $('room-toast');
+  if (!toast) return;
+  if (msg) {
+    toast.textContent = msg;
+    toast.classList.remove('hidden');
+    if (roomToastTimer) clearTimeout(roomToastTimer);
+    roomToastTimer = setTimeout(function () { toast.classList.add('hidden'); }, 3500);
+  } else {
+    toast.classList.add('hidden');
+  }
+}
 
 function setButtonsDisabled(disabled) {
   ['btn-create', 'btn-join'].forEach(function (id) { var b = $(id); if (b) b.disabled = disabled; });
@@ -1215,6 +1232,9 @@ function leaveRoom(notice) {
   updateChatBadge();
   var picker = $('emoji-picker');
   if (picker) picker.classList.add('hidden');
+  closeInviteSheet();
+  var rtoast = $('room-toast');
+  if (rtoast) rtoast.classList.add('hidden');
   $('participants').innerHTML = '';
   $('chat-messages').innerHTML = '';
   /* Agle room ke liye UI reset — warna purana mute/lock/chat state reh jata. */
@@ -1275,25 +1295,74 @@ function sendReaction(emoji) {
   broadcast({ type: 'reaction', name: myName, emoji: emoji });
 }
 
-function copyInviteLink() {
-  var url = location.origin + location.pathname + '?room=' + roomCode;
-  function done() { setRoomStatus('Link copy ho gaya — WhatsApp par doston ko bhej do.'); }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(done).catch(function () { fallbackCopy(url); done(); });
-  } else {
-    fallbackCopy(url);
-    done();
-  }
+function inviteLink() {
+  return location.origin + location.pathname + '?room=' + roomCode;
 }
 
-function fallbackCopy(text) {
-  var ta = document.createElement('textarea');
-  ta.value = text;
-  document.body.appendChild(ta);
-  ta.select();
-  try { document.execCommand('copy'); } catch (e) { /* ignore */ }
-  ta.remove();
+/* Copy jo phone par bhi chale: pehle clipboard API, phir mobile-safe
+   textarea fallback. Bina focus/select ke mobile par execCommand chup
+   chaap fail ho jata hai — is liye textarea ko fixed + focus + select
+   karna lazmi hai. Promise<boolean> deta hai — jhootha "copy ho gaya"
+   kabhi nahi. */
+function copyTextRobust(text) {
+  function fallback() {
+    return new Promise(function (resolve) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, ta.value.length); } catch (e) { /* ignore */ }
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+      resolve(!!ok);
+    });
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).then(function () { return true; }).catch(fallback);
+  }
+  return fallback();
 }
+
+/* Invite sheet — Invite / Share / khaali seat / room code, sab yahin kholte
+   hain. Sheet khud hi visible feedback hai (tap karte hi khulti hai), link
+   saamne dikhta hai taaki auto-copy fail bhi ho to user long-press se khud
+   copy kar sake, aur WhatsApp par bhejne ka button bhi saath hai. */
+function openInviteSheet() {
+  if (!roomCode) return;
+  var link = $('invite-link-input');
+  if (link) link.value = inviteLink();
+  var code = $('invite-room-code');
+  if (code) code.textContent = roomCode;
+  var st = $('invite-status');
+  if (st) st.textContent = '';
+  var shareBtn = $('btn-invite-share');
+  if (shareBtn) shareBtn.classList.toggle('hidden', typeof navigator.share !== 'function');
+  var sheet = $('invite-sheet');
+  if (sheet) sheet.classList.remove('hidden');
+  /* Sheet khulte hi copy ki koshish karo — nateeja sheet ke andar dikhega. */
+  copyTextRobust(inviteLink()).then(function (ok) {
+    var s2 = $('invite-status');
+    if (!s2) return;
+    s2.textContent = ok
+      ? '✅ Link copy ho gaya — WhatsApp par doston ko bhej do.'
+      : '⚠️ Auto-copy nahi hua — link ko daba kar hold karo aur Copy chuno.';
+  });
+}
+
+function closeInviteSheet() {
+  var sheet = $('invite-sheet');
+  if (sheet) sheet.classList.add('hidden');
+}
+
+/* Purana naam barkarar — Invite, Share pill, khaali seat sab isay bulate hain. */
+function copyInviteLink() { openInviteSheet(); }
 
 /* Aakhri room yaad rakho (sirf is phone par) — dobara join ek tap mein. */
 function saveRecentRoom(code) {
@@ -1352,14 +1421,11 @@ if (typeof document !== 'undefined') {
       var v = joinCode.value.toUpperCase().replace(/[^A-Z0-9-]/g, '');
       if (v !== joinCode.value) joinCode.value = v;
     });
-    /* Room code par tap = copy. */
+    /* Room code par tap = invite sheet kholo (link saamne, copy + WhatsApp). */
     var roomCodeEl = $('room-code');
     if (roomCodeEl) roomCodeEl.addEventListener('click', function () {
       if (!roomCode) return;
-      function done() { setRoomStatus('Code copy ho gaya — doston ko bhej do.'); }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(roomCode).then(done).catch(function () { done(); });
-      } else { done(); }
+      openInviteSheet();
     });
     /* Topic chips — ek tap mein topic bhar jaye. */
     document.querySelectorAll('.topic-chips .chip').forEach(function (chip) {
@@ -1417,9 +1483,37 @@ if (typeof document !== 'undefined') {
         if (picker) picker.classList.add('hidden');
       });
     });
+    /* Invite sheet — Copy / WhatsApp / Share / Band. */
+    var inviteSheetEl = $('invite-sheet');
+    if (inviteSheetEl) inviteSheetEl.addEventListener('click', function (e) {
+      if (e.target === this) closeInviteSheet();
+    });
+    var btnInviteCopy = $('btn-invite-copy');
+    if (btnInviteCopy) btnInviteCopy.addEventListener('click', function () {
+      copyTextRobust(inviteLink()).then(function (ok) {
+        var s = $('invite-status');
+        if (s) s.textContent = ok
+          ? '✅ Link copy ho gaya — WhatsApp par doston ko bhej do.'
+          : '⚠️ Auto-copy nahi hua — link ko daba kar hold karo aur Copy chuno.';
+      });
+    });
+    var btnInviteWa = $('btn-invite-whatsapp');
+    if (btnInviteWa) btnInviteWa.addEventListener('click', function () {
+      window.open('https://wa.me/?text=' + encodeURIComponent('MinSonia room join karo: ' + inviteLink()), '_blank');
+    });
+    var btnInviteShare = $('btn-invite-share');
+    if (btnInviteShare) btnInviteShare.addEventListener('click', function () {
+      if (navigator.share) {
+        navigator.share({ title: 'MinSonia Room', text: 'MinSonia room join karo:', url: inviteLink() }).catch(function () { /* user ne cancel kiya */ });
+      }
+    });
+    var btnInviteClose = $('btn-invite-close');
+    if (btnInviteClose) btnInviteClose.addEventListener('click', closeInviteSheet);
+    var btnEmptyInvite = $('btn-empty-invite');
+    if (btnEmptyInvite) btnEmptyInvite.addEventListener('click', copyInviteLink);
     /* Report modal Escape se bhi band ho. */
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeReportModal();
+      if (e.key === 'Escape') { closeReportModal(); closeInviteSheet(); }
     });
     /* Login hote hi host buttons refresh (guest host login kare to lock dikhe). */
     window.MinSoniaOnLogin = function () { refreshHostButtons(); };

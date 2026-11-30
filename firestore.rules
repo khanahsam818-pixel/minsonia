@@ -1,0 +1,257 @@
+/* ============================================================================
+   MinSonia — Firestore Security Rules (Phase 1a)
+   ----------------------------------------------------------------------------
+   Deploy: Firebase Console → Firestore Database → Rules → ye file paste karo
+   → Publish. (Is file ko website par upload karne ki zaroorat nahi — ye sirf
+   Console ke liye hai.)
+
+   ⚠️ 29 Nov 2026 audit mein 2 fixes aayi hain (chat update sirf
+   lastMessage/lastMessageAt; message sirf doston ke beech) — is file ko
+   Console mein dobara paste kar ke Publish dabana ZAROORI hai, warna
+   purane rules hi chalte rahenge.
+
+   Usool:
+   - Har kaam ke liye login zaroori hai (request.auth != null).
+   - Apni profile sirf tum khud badal sakte ho.
+   - Friend requests / dosti / chat sirf wohi dekh sakta hai jo us mein
+     shamil hai. Chat sirf tab ban sakti hai jab dono dost hon.
+   - Block list sirf tum khud dekh/badal sakte ho.
+   - Reports koi bhi signed-in user likh sakta hai, lekin koi user reports
+     PARH nahi sakta (admin bhi nahi — abhi koi admin role nahi hai; reports
+     sirf Firebase Console se dekhi jayengi. Admin role Phase 1b mein aayega).
+   ========================================================================== */
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ---------- Profiles ---------- */
+    match /users/{uid} {
+      // Koi bhi signed-in user kisi ki profile parh sakta hai (dost
+      // dhoondne aur naam dikhane ke liye zaroori hai).
+      allow read: if request.auth != null;
+      // Sirf apni profile banao/bdlo.
+      allow create, update: if request.auth != null && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    /* ---------- Unique usernames ---------- */
+    match /usernames/{username} {
+      // Username search ke liye parhna zaroori hai.
+      allow read: if request.auth != null;
+      // Sirf tab banao jab username khaali ho aur tum apna uid likh rahe ho.
+      allow create: if request.auth != null
+        && !exists(/databases/$(database)/documents/usernames/$(username))
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    /* ---------- Friend requests ---------- */
+    match /friendRequests/{reqId} {
+      // Sirf bhejne wala ya paane wala parh sakta hai.
+      allow read: if request.auth != null
+        && (resource.data.fromUid == request.auth.uid
+            || resource.data.toUid == request.auth.uid);
+      // Request sirf khud ke naam se, pending status mein, khud ko nahi.
+      allow create: if request.auth != null
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid != request.auth.uid
+        && request.resource.data.status == 'pending';
+      // Sirf paane wala accept/reject kar sakta hai — aur sirf status badal
+      // sakta hai, baaki fields nahi.
+      allow update: if request.auth != null
+        && resource.data.toUid == request.auth.uid
+        && request.resource.data.status in ['accepted', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    /* ---------- Friendships (doc id = uidA_uidB, sorted) ---------- */
+    match /friendships/{pairId} {
+      // Doc id hi dono uids hai (uidA_uidB) — doc maujood ho ya na ho,
+      // sirf pair ka banda parh sakta hai.
+      // FIX 30 Nov 2026 (live probe se sabit): resource.data wala check
+      // NA-MAUJOOD doc par permission-denied deta hai — is liye request
+      // bhejte waqt ALREADY_FRIENDS check (getDoc) hamesha fail hota tha
+      // aur friend request KABHI bheji hi nahi ja sakti thi. Id se check
+      // karo — doc ho ya na ho, rule ek jaisa chalta hai.
+      allow read: if request.auth != null
+        && request.auth.uid in pairId.split('_');
+      // Dosti sirf tab bane jab dono uids likhe hon aur banane wala un mein ho.
+      allow create: if request.auth != null
+        && request.resource.data.users.size() == 2
+        && request.auth.uid in request.resource.data.users;
+      // Dosti todna: sirf us mein shamil banda.
+      allow delete: if request.auth != null
+        && request.auth.uid in resource.data.users;
+      allow update: if false;
+    }
+
+    /* ---------- Block list (sirf apni) ---------- */
+    match /blocks/{uid}/list/{blockedUid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    /* ---------- 1-to-1 Chats ---------- */
+    match /chats/{chatId} {
+      // Chat id bhi wahi pair id hai (uidA_uidB) — doc maujood ho ya na ho,
+      // sirf pair ka banda parh sakta hai.
+      // FIX 30 Nov 2026 (live probe se sabit): resource.data wala check
+      // na-maujood chat par permission-denied deta hai — is liye accept
+      // karte waqt chat-maujoodgi check (getDoc) aur getOrCreateChat
+      // hamesha fail hote the. Id se check karo.
+      allow read: if request.auth != null
+        && request.auth.uid in chatId.split('_');
+      // Chat sirf tab bane jab: 2 members hon, banane wala un mein ho,
+      // aur dono ki dosti maujood ho (kisi bhi order mein).
+      allow create: if request.auth != null
+        && request.resource.data.participants.size() == 2
+        && request.auth.uid in request.resource.data.participants
+        && (
+          exists(/databases/$(database)/documents/friendships/$(
+            request.resource.data.participants[0] + '_' + request.resource.data.participants[1]))
+          || exists(/databases/$(database)/documents/friendships/$(
+            request.resource.data.participants[1] + '_' + request.resource.data.participants[0]))
+        );
+      // lastMessage update: sirf member, aur sirf ye 2 fields (koi member
+      // participants array badal kar teesre bande ko chat mein nahi ghusa sakta).
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.participants
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt']);
+      allow delete: if false;
+
+      /* ----- Messages ----- */
+      match /messages/{msgId} {
+        // Parhna: sirf chat ke members (parent chat doc check kar ke).
+        allow read: if request.auth != null
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        // Bhejna: sirf apne naam se, sirf member, aur sirf tab jab dono ki
+        // dosti maujood ho (dosti khatam ya block ke baad purani chat se
+        // message nahi ja sakta — block karne par dosti bhi delete hoti hai,
+        // is liye dosti ka check hi kaafi hai).
+        allow create: if request.auth != null
+          && request.resource.data.senderId == request.auth.uid
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants
+          && (
+            exists(/databases/$(database)/documents/friendships/$(
+              get(/databases/$(database)/documents/chats/$(chatId)).data.participants[0] + '_' +
+              get(/databases/$(database)/documents/chats/$(chatId)).data.participants[1]))
+            || exists(/databases/$(database)/documents/friendships/$(
+              get(/databases/$(database)/documents/chats/$(chatId)).data.participants[1] + '_' +
+              get(/databases/$(database)/documents/chats/$(chatId)).data.participants[0]))
+          );
+        // Seen mark: sirf seenBy update, sirf member.
+        allow update: if request.auth != null
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenBy']);
+        allow delete: if false;
+      }
+    }
+
+    /* ---------- Reports ---------- */
+    match /reports/{reportId} {
+      // Koi bhi signed-in user report likh sakta hai (apne naam se).
+      allow create: if request.auth != null
+        && request.resource.data.reporterId == request.auth.uid;
+      // Parhna kisi user ko nahi — reports sirf Firebase Console se dekhi
+      // jayengi (abhi koi admin role nahi hai; Phase 1b mein aayega).
+      allow read, update, delete: if false;
+    }
+
+    /* ---------- Voice rooms (Firestore signalling) — 30 Nov 2026 ----------
+       Guests (bina login) bhi rooms use kar sakte hain — room code hi
+       secret hai (PeerJS version mein bhi host Peer ID hi secret tha).
+       Is liye rooms par login zaroori NAHI; validation sirf field
+       shapes/sizes par hai. Audio + room messages RTCPeerConnection par
+       chalte hain — Firestore sirf offer/answer/ICE ka postman hai.
+       ⚠️ YE RULES PUBLISH KARNA ZAROORI HAI (Console → Firestore → Rules →
+       paste → Publish), warna app PeerJS fallback par chalta rahega.
+       Trade-off (jaan-boojh kar): code jaanne wala koi bhi participant
+       docs mita sakta hai — lekin code sirf doston ko milta hai, aur
+       PeerJS version mein bhi host powers client-side hi theen. Room
+       docs kabhi delete nahi hote (expiresAt field hai — TTL policy
+       Console se lagani hai, alag kaam). */
+    match /rooms/{code} {
+      // Parhna: koi bhi (code hi secret hai). List BAND — koi saare rooms
+      // enumerate nahi kar sakta.
+      allow get: if true;
+      allow list: if false;
+      // Room banao: code pattern + sirf ye fields, sahi types/sizes.
+      allow create: if code.matches('^[A-Z]{3,10}-[0-9]{4}$')
+        && request.resource.data.keys().hasOnly(['topic', 'theme', 'locked', 'hostPid', 'createdAt', 'expiresAt'])
+        && request.resource.data.topic is string
+        && request.resource.data.topic.size() <= 60
+        && request.resource.data.theme in ['chai', 'raat', 'mehfil', 'garage']
+        && request.resource.data.locked is bool
+        && request.resource.data.hostPid is string
+        && request.resource.data.hostPid.size() <= 64
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.expiresAt is number;
+      // Update: sirf lock/theme/topic/host badal sakte ho, baaki nahi.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['locked', 'theme', 'topic', 'hostPid'])
+        && request.resource.data.topic is string
+        && request.resource.data.topic.size() <= 60
+        && request.resource.data.theme in ['chai', 'raat', 'mehfil', 'garage']
+        && request.resource.data.locked is bool
+        && request.resource.data.hostPid is string
+        && request.resource.data.hostPid.size() <= 64;
+      allow delete: if false;
+
+      /* ----- Participants ----- */
+      match /participants/{pid} {
+        allow get, list: if true;
+        allow create: if request.resource.data.keys().hasOnly(['name', 'uid', 'photo', 'isHost', 'joinedAt', 'lastSeen'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 24
+          && request.resource.data.uid is string
+          && request.resource.data.uid.size() <= 128
+          && request.resource.data.photo is string
+          && request.resource.data.photo.size() <= 500
+          && request.resource.data.isHost is bool
+          && request.resource.data.joinedAt is timestamp
+          && request.resource.data.lastSeen is timestamp;
+        // Heartbeat (lastSeen) ya host flag — aur kuchh nahi.
+        allow update: if request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastSeen', 'isHost'])
+          && request.resource.data.lastSeen is timestamp
+          && request.resource.data.isHost is bool;
+        // Leave / stale-prune: code jaanne wala koi bhi mita sakta hai.
+        allow delete: if true;
+      }
+
+      /* ----- Signalling (offer/answer/ICE candidates) ----- */
+      match /signals/{sigId} {
+        // Parhna: koi bhi (listener 'to' se filter karta hai; SDP mein ICE
+        // candidates hote hain — lekin mesh mein har participant waise bhi
+        // doosron ke ICE candidates seedha dekhta hai, is liye ye koi
+        // naya exposure nahi hai).
+        allow get, list: if true;
+        allow create: if request.resource.data.keys().hasOnly(['from', 'to', 'type', 'createdAt', 'sdp', 'candidate'])
+          && request.resource.data.from is string
+          && request.resource.data.from.size() <= 64
+          && request.resource.data.to is string
+          && request.resource.data.to.size() <= 64
+          && request.resource.data.type in ['offer', 'answer', 'candidate']
+          && request.resource.data.createdAt is timestamp
+          && (!('sdp' in request.resource.data) || (
+            request.resource.data.sdp is map
+            && request.resource.data.sdp.type in ['offer', 'answer']
+            && request.resource.data.sdp.sdp is string
+            && request.resource.data.sdp.sdp.size() <= 8000))
+          && (!('candidate' in request.resource.data) || (
+            request.resource.data.candidate is map
+            && request.resource.data.candidate.candidate is string
+            && request.resource.data.candidate.candidate.size() <= 2000));
+        // Signals ephemeral hain — process karke delete karo.
+        allow update: if false;
+        allow delete: if true;
+      }
+    }
+
+    /* ---------- Baaki sab band ---------- */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

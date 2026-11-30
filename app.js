@@ -2,17 +2,24 @@
    MinSonia — clean voice rooms for friends & community
    ----------------------------------------------------------------------------
    HOW IT WORKS (no server of our own, 100% free):
-   - Signalling goes through the free PeerJS cloud (0.peerjs.com).
-   - PeerJS library is SELF-HOSTED (peerjs.min.js, v1.5.4) — voice
-     rooms do not depend on a third-party CDN loading fast.
+   - PRIMARY: Firestore signalling (30 Nov 2026) — offer/answer/ICE
+     candidates Firestore docs mein (rooms/{code}/signals), audio + data
+     channel seedhe RTCPeerConnection par (mesh). Firebase user ke phone par
+     pehle se kaam karta hai (signup/chat), is liye rooms ab usi raste se
+     bante hain. Room docs: rooms/{code} + participants + signals.
+   - FALLBACK: PeerJS cloud (0.peerjs.com) — sirf tab jab Firestore
+     signalling na chale (rules publish na hon, ya Firebase load na hua ho).
+     PeerJS library is SELF-HOSTED (peerjs.min.js, v1.5.4) — voice rooms do
+     not depend on a third-party CDN loading fast.
    - Voice is WebRTC mesh audio: every peer streams its mic directly to every
      other peer. Best for small rooms (4-8 people).
-   - Discovery: the room creator's Peer ID IS the host ID
+   - Discovery (PeerJS mode): the room creator's Peer ID IS the host ID
      ("minsonia-<CODE>-host"). A joiner first connects to the host, the host
      shares the participant list, and then everyone connects peer-to-peer.
-   - If the host leaves, the remaining peers elect a new host: the first one
-     to successfully claim the host Peer ID becomes the new host (others get
-     an "unavailable-id" error and simply connect to the new host instead).
+     (Firestore mode): the room doc holds hostPid + participants list.
+   - If the host leaves, the remaining peers elect a new host: PeerJS mode
+     mein pehle claim karne wala; Firestore mode mein transaction se (jo
+     pehle claim kare, wahi host).
    - Only one side of any pair initiates a connection/call: the peer whose
      ID is lexicographically greater. This prevents duplicate audio streams.
    - Nothing is recorded or saved. Leaving the room destroys all connections.
@@ -23,7 +30,7 @@
      created by the original host never completed. Now handleHello() answers
      for ANY host peer, with lock/block checks.
    - Host controls: host can mute/kick a participant (control messages over
-     the PeerJS data connection), lock the room (friends-only join), and any
+     the data connection), lock the room (friends-only join), and any
      signed-in user can report a participant (Firestore, via MinSoniaFB).
    ========================================================================== */
 
@@ -129,6 +136,33 @@ var PEER_ICE_CONFIG = {
 var peerAttempts = 0;    // current create/join action mein Peer koshishen (1 se shuru)
 var peerRetryTimer = null;
 var peerRetryToken = 0;   // leave/create/join par badhta hai — purani retry radd karne ke liye
+
+/* ---------------- Firestore signalling (voice via Firebase) ------------- */
+/* FIX 30 Nov 2026: PeerJS cloud (0.peerjs.com) user ke mobile data se
+   consistently unreachable hai — 3 retries bhi '(network)' par fail hote
+   hain. Firebase user ke phone par pehle se kaam karta hai (signup/chat),
+   is liye voice signalling ab Firestore se hoti hai: offer/answer/ICE
+   Firestore docs mein, audio + data channel seedhe RTCPeerConnection par.
+   PeerJS sirf fallback hai (jab Firestore rules publish na hon ya
+   Firebase load na hua ho). */
+var signalMode = null;      // 'firestore' | 'peerjs' — is room ka transport
+var fsProbeResult = null;   // 'ok' | 'denied' | 'unavailable' | 'no-sdk'
+var fsProbePromise = null;
+var fsUnsubs = [];          // Firestore listeners (room chhodte hi band)
+var rtcPeers = {};          // pid -> RTCPeerConnection (firestore mode)
+var rtcChannels = {};       // pid -> RTCDataChannel (firestore mode)
+var fsPendingCandidates = {}; // pid -> [candidate, ...] (remote desc se pehle aaye)
+var fsSeen = {};            // participant pid -> lastSeen millis (stale prune)
+var fsJoinedAt = {};        // participant pid -> joinedAt millis (host election)
+var fsLastConnect = {};     // pid -> aakhri fsConnectTo ka waqt (audit retry)
+var fsHeartbeat = null;
+var fsPruneTimer = null;
+var fsElectTimer = null;
+var fsMyPid = '';           // Firestore mein meri participant id (== myPeerId)
+var FS_HEARTBEAT_MS = 15000;
+var FS_STALE_MS = 60000;    // itne purana lastSeen = chala gaya
+var FS_SIGNAL_TTL_MS = 120000; // purane signal docs ignore karo
+var FS_PROBE_TIMEOUT_MS = 5000;
 
 /* ---------------- Room v2 — seats, themes, points ------------------------- */
 var SEAT_COUNT = 8;         // mesh voice 4-8 logon ke liye best hai
@@ -267,7 +301,12 @@ function probeVoiceServer() {
     .then(function () { clearTimeout(timer); hideVoiceBanner(); })
     .catch(function () {
       clearTimeout(timer);
-      showVoiceBanner('Voice server se connection slow ya band lag raha hai — room banane mein waqt lag sakta hai. Internet check karo.');
+      /* Firestore path par PeerJS probe ka fail hona koi masla nahi — rooms
+         Firestore se banenge. Sirf tab warning dikhao jab Firestore bhi
+         na chale (tabhi PeerJS fallback ki zaroorat paregi). */
+      fsProbe().then(function (mode) {
+        if (mode !== 'ok') showVoiceBanner('Voice server se connection slow ya band lag raha hai — room banane mein waqt lag sakta hai. Internet check karo.');
+      });
     });
 }
 
@@ -501,6 +540,12 @@ function setRoomTheme(theme, broadcastIt) {
   roomTheme = theme;
   applyRoomTheme();
   if (broadcastIt) broadcast({ type: 'room-theme', theme: theme });
+  /* Firestore mode: room doc bhi update karo — baad mein join karne
+     walon ko sahi theme mile. */
+  if (broadcastIt && signalMode === 'firestore') {
+    var api = fsApi();
+    if (api && roomCode) api.updateDoc(api.doc(api.db, 'rooms', roomCode), { theme: theme }).catch(function () { /* ignore */ });
+  }
 }
 
 /* Dosti Points — sirf mazak ke liye, is phone par save. Kabhi khareede
@@ -718,7 +763,10 @@ function handleMessage(fromId, msg) {
     currentHostId = msg.hostId;
     reassignSeats();
     refreshHostButtons();
-    connectToHost();
+    /* Firestore mode: naya host chhota pid ho to main initiate karun
+       (bara pid initiate karta hai — dono taraf se ek hi koshish). */
+    if (signalMode === 'firestore') maybeConnectTo(msg.hostId);
+    else connectToHost();
   } else if (msg.type === 'join-denied') {
     leaveRoom(msg.reason === 'blocked'
       ? 'Host ne tumhe block kiya hua hai — tum is room mein join nahi kar sakte.'
@@ -741,18 +789,20 @@ function handleMessage(fromId, msg) {
 function maybeConnectTo(peerId) {
   if (peerId === myPeerId) return;
   if (myPeerId > peerId) {
-    connectData(peerId);
-    callPeer(peerId);
+    if (signalMode === 'firestore') fsConnectTo(peerId);
+    else { connectData(peerId); callPeer(peerId); }
   }
 }
 
 function connectData(peerId) {
+  if (signalMode === 'firestore') return; // Firestore mode mein RTCPeerConnection use hota hai
   if (!peer || connections[peerId]) return;
   var conn = peer.connect(peerId, { reliable: true });
   wireDataConnection(conn, false);
 }
 
 function callPeer(peerId) {
+  if (signalMode === 'firestore') return; // audio usi RTCPeerConnection par jata hai
   if (!peer || !localStream) return;
   var call = peer.call(peerId, localStream);
   if (!call) return;
@@ -778,6 +828,17 @@ function attachRemoteStream(peerId, stream) {
 }
 
 function broadcast(msg) {
+  if (signalMode === 'firestore') {
+    var s;
+    try { s = JSON.stringify(msg); } catch (e) { return; }
+    Object.keys(rtcChannels).forEach(function (id) {
+      var dc = rtcChannels[id];
+      if (dc && dc.readyState === 'open') {
+        try { dc.send(s); } catch (e) { /* ignore */ }
+      }
+    });
+    return;
+  }
   Object.keys(connections).forEach(function (id) {
     var conn = connections[id];
     if (conn && conn.open) {
@@ -789,6 +850,9 @@ function broadcast(msg) {
 /* ---------------- Host discovery + migration ---------------- */
 
 function connectToHost() {
+  /* Firestore mode: host (bara pid) khud offer bhejta hai — joiner sirf
+     wait karta hai (participants listener host ko 'added' dikhata hai). */
+  if (signalMode === 'firestore') return;
   if (!peer || !currentHostId || currentHostId === myPeerId) return;
   if (hostConn && hostConn.open) return; // pehle se host se jure hue hain
   var conn = peer.connect(currentHostId, { reliable: true });
@@ -803,12 +867,13 @@ function connectToHost() {
    Whoever claims it first becomes the new host; the rest get
    "unavailable-id" and connect to the new host instead. */
 function onHostLost() {
-  if (isHost || !roomCode || !peer) return;
+  if (isHost || !roomCode || !roomJoined()) return;
   setRoomStatus('Host chala gaya — naya host chuna ja raha hai…');
   var delay = 400 + Math.random() * 1200;
   setTimeout(function () {
-    if (isHost || !roomCode || !peer) return;
-    tryClaimHost();
+    if (isHost || !roomCode || !roomJoined()) return;
+    if (signalMode === 'firestore') fsClaimHost();
+    else tryClaimHost();
   }, delay);
 }
 
@@ -873,6 +938,547 @@ function tryClaimHost() {
       setRoomStatus('Host badalne mein masla — dobara try karo.');
     }
   });
+}
+
+/* ---------------- Firestore signalling (voice via Firebase) -------------- */
+
+/* Firestore room docs:
+   rooms/{code}                     { topic, theme, locked, hostPid, createdAt, expiresAt }
+   rooms/{code}/participants/{pid}  { name, uid, photo, isHost, joinedAt, lastSeen }
+   rooms/{code}/signals/{id}        { from, to, type: offer|answer|candidate, sdp?, candidate?, createdAt }
+   Audio + room messages (chat, reactions, host controls) RTCPeerConnection
+   par chalte hain (audio track + RTCDataChannel) — Firestore sirf
+   offer/answer/ICE ka postman hai. Existing message protocol (handleMessage,
+   broadcast) waisa ka waisa reuse hota hai; sirf transport badalta hai. */
+
+function fsApi() {
+  var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
+  return (fb && fb.fs && fb.fs.db) ? fb.fs : null;
+}
+
+/* Firestore rooms chal sakte hain ya nahi — ek chhoti read se pata karo.
+   Probe doc 'probe-check' hai — kabhi asal room nahi banega (room codes
+   CODE-1234 pattern par hote hain), is liye read hamesha 'not found'
+   dega; farq sirf ye hai ke read ALLOWED hai ('ok') ya DENIED hai.
+   ⚠️ Doc ID '__probe__' NAHI use karna — Firestore '__...__' IDs ko
+   reserved kehta hai aur invalid-argument deta hai (live test se pakda
+   gaya, 30 Nov 2026). */
+function fsProbe() {
+  if (fsProbeResult === 'ok' || fsProbeResult === 'denied') return Promise.resolve(fsProbeResult);
+  if (fsProbePromise) return fsProbePromise;
+  var api = fsApi();
+  if (!api) { fsProbeResult = 'no-sdk'; return Promise.resolve('no-sdk'); }
+  var probe = api.getDoc(api.doc(api.db, 'rooms', 'probe-check')).then(function () {
+    return 'ok';
+  }, function (e) {
+    if (e && e.code === 'permission-denied') return 'denied';
+    return 'unavailable';
+  });
+  var timeout = new Promise(function (resolve) {
+    setTimeout(function () { resolve('unavailable'); }, FS_PROBE_TIMEOUT_MS);
+  });
+  fsProbePromise = Promise.race([probe, timeout]).then(function (r) {
+    if (r === 'ok' || r === 'denied') fsProbeResult = r;
+    fsProbePromise = null;
+    return r;
+  });
+  return fsProbePromise;
+}
+
+function fsRoomRef(api) { return api.doc(api.db, 'rooms', roomCode); }
+function fsPartsCol(api) { return api.collection(api.db, 'rooms', roomCode, 'participants'); }
+function fsSignalsCol(api) { return api.collection(api.db, 'rooms', roomCode, 'signals'); }
+
+function fsParticipantData(api, isHostFlag) {
+  return {
+    name: myName, uid: myUid || '', photo: myPhoto || '',
+    isHost: !!isHostFlag,
+    joinedAt: api.serverTimestamp(), lastSeen: api.serverTimestamp()
+  };
+}
+
+/* Firestore na chale to PeerJS fallback (uske apne retry + timeout hain). */
+function fsFallbackToPeerJs(kind) {
+  signalMode = null;
+  setRoomStatus('Firestore voice nahi mila — purane server se try kar rahe hain…');
+  if (kind === 'join') {
+    tryJoinPeer();
+  } else {
+    try { tryCreateHostPeer(); } catch (e) {
+      stopLocalStream(); joinCompleted = false;
+      roomActionFailed('create', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
+    }
+  }
+}
+
+function fsCreateRoom() {
+  var api = fsApi();
+  if (!api) { fsFallbackToPeerJs('create'); return; }
+  roomCode = generateRoomCode();
+  myPeerId = hostPeerId(roomCode);
+  currentHostId = myPeerId;
+  fsMyPid = myPeerId;
+  isHost = true;
+  joinCompleted = true;
+  signalMode = 'firestore';
+  var roomData = {
+    topic: topic, theme: roomTheme, locked: false, hostPid: myPeerId,
+    createdAt: api.serverTimestamp(), expiresAt: Date.now() + 24 * 3600 * 1000
+  };
+  api.setDoc(api.doc(api.db, 'rooms', roomCode), roomData).then(function () {
+    return api.setDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), fsParticipantData(api, true));
+  }).then(function () {
+    fsJoinedAt[fsMyPid] = Date.now();
+    fsStartListeners();
+    fsStartHeartbeat();
+    setButtonsDisabled(false);
+    hideActionBanner();
+    saveRecentRoom(roomCode);
+    setRoomStatus('Room ban gaya — link copy kar ke doston ko bhejo.');
+    enterRoomUI();
+  }).catch(function () {
+    /* Room doc ya participant write fail (rules publish nahi hon, ya
+       Firestore down) — PeerJS fallback. Orphan room doc reh jaye to
+       expiresAt (+24h) usay khatam karne ke liye hai. */
+    fsTeardown();
+    signalMode = null;
+    fsFallbackToPeerJs('create');
+  });
+}
+
+function fsJoinRoom() {
+  var api = fsApi();
+  if (!api) { fsFallbackToPeerJs('join'); return; }
+  myPeerId = makePeerId(roomCode);
+  fsMyPid = myPeerId;
+  isHost = false;
+  joinCompleted = false;
+  signalMode = 'firestore';
+  api.getDoc(api.doc(api.db, 'rooms', roomCode)).then(function (snap) {
+    if (!snap.exists()) {
+      fsTeardown(); signalMode = null;
+      stopLocalStream();
+      roomActionFailed('join', 'Room nahi mila — code dobara check karo.');
+      return null;
+    }
+    var d = snap.data() || {};
+    topic = (typeof d.topic === 'string' && d.topic) ? d.topic : 'MinSonia Room';
+    if (typeof d.theme === 'string' && THEME_NAMES[d.theme]) roomTheme = d.theme;
+    roomLocked = !!d.locked;
+    currentHostId = (typeof d.hostPid === 'string' && d.hostPid) ? d.hostPid : '';
+    return api.setDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), fsParticipantData(api, false));
+  }).then(function (skipped) {
+    if (!signalMode) return; // upar room-na-mila par fail ho chuka
+    fsJoinedAt[fsMyPid] = Date.now();
+    fsStartListeners();
+    fsStartHeartbeat();
+    setButtonsDisabled(false);
+    hideActionBanner();
+    saveRecentRoom(roomCode);
+    enterRoomUI();
+    setRoomStatus('Host se connect ho rahe hain…');
+    /* Host (bara pid) khud offer bhejta hai — joiner sirf wait karta hai.
+       Welcome na aaye to watchdog 20s mein room se nikaal dega. */
+    if (joinWatchdog) clearTimeout(joinWatchdog);
+    joinWatchdog = setTimeout(function () {
+      if (!joinCompleted && signalMode === 'firestore') {
+        leaveRoom('Host se jawab nahi mila — room band ho gaya ho sakta hai. Code dobara check karo ya dobara try karo.');
+      }
+    }, JOIN_WELCOME_TIMEOUT_MS);
+  }).catch(function () {
+    if (!signalMode) return;
+    fsTeardown(); signalMode = null;
+    fsFallbackToPeerJs('join');
+  });
+}
+
+function fsStartListeners() {
+  var api = fsApi(); if (!api) return;
+  fsStopListeners();
+  /* Room doc: topic/theme/lock/host — host badle ya lock lage to sab ko
+     foran pata chale (welcome ka wait nahi). */
+  fsUnsubs.push(api.onSnapshot(fsRoomRef(api), function (snap) {
+    if (!snap.exists() || !roomCode) return;
+    var d = snap.data() || {};
+    if (typeof d.topic === 'string' && d.topic) {
+      topic = d.topic;
+      var rt = $('room-topic'); if (rt) rt.textContent = topic;
+    }
+    if (typeof d.theme === 'string' && THEME_NAMES[d.theme]) {
+      roomTheme = d.theme; applyRoomTheme();
+    }
+    roomLocked = !!d.locked; updateLockBadge();
+    if (typeof d.hostPid === 'string' && d.hostPid && d.hostPid !== currentHostId) {
+      currentHostId = d.hostPid;
+      reassignSeats(); refreshHostButtons();
+    }
+  }));
+  /* Participants: join/leave + heartbeat (lastSeen) + stale prune. */
+  fsUnsubs.push(api.onSnapshot(api.query(fsPartsCol(api), api.orderBy('joinedAt')), function (snap) {
+    if (!roomCode) return;
+    snap.docChanges().forEach(function (ch) {
+      var pid = ch.doc.id, d = ch.doc.data() || {};
+      var joinedMs = (d.joinedAt && d.joinedAt.toMillis) ? d.joinedAt.toMillis() : Date.now();
+      fsJoinedAt[pid] = joinedMs;
+      if (pid === fsMyPid) return;
+      var seen = (d.lastSeen && d.lastSeen.toMillis) ? d.lastSeen.toMillis() : Date.now();
+      if (ch.type === 'removed') {
+        delete fsSeen[pid]; delete fsJoinedAt[pid];
+        onPeerLeft(pid);
+        if (pid === currentHostId) fsMaybeElectHost();
+        return;
+      }
+      fsSeen[pid] = seen;
+      addParticipant(pid, d.name, d.uid, d.photo);
+      if (d.isHost) { currentHostId = pid; reassignSeats(); refreshHostButtons(); }
+      /* Sirf 'added' par connect karo — heartbeat 'modified' par dobara
+         connect karne se duplicate calls ban jati hain. */
+      if (ch.type === 'added') maybeConnectTo(pid);
+    });
+    fsMaybeElectHost();
+  }));
+  /* Signals: sirf mere liye (to == myPid). orderBy NAHI — where+orderBy ko
+     composite index chahiye hota hai; signals waise bhi aik-aik karke
+     handle hote hain (offer → answer, candidate → queue). */
+  fsUnsubs.push(api.onSnapshot(api.query(fsSignalsCol(api), api.where('to', '==', fsMyPid)), function (snap) {
+    if (!roomCode) return;
+    snap.docChanges().forEach(function (ch) {
+      if (ch.type !== 'added') return;
+      fsHandleSignal(ch.doc.id, ch.doc.data() || {});
+    });
+  }));
+}
+
+function fsStopListeners() {
+  fsUnsubs.forEach(function (u) { try { u(); } catch (e) { /* ignore */ } });
+  fsUnsubs = [];
+}
+
+function fsHandleSignal(docId, d) {
+  var api = fsApi(); if (!api || !roomCode) return;
+  var from = d.from;
+  if (!from || from === fsMyPid) { fsDeleteSignal(docId); return; }
+  /* Purana signal (dobara join / purana code) ignore karo. */
+  var ts = (d.createdAt && d.createdAt.toMillis) ? d.createdAt.toMillis() : Date.now();
+  if (Date.now() - ts > FS_SIGNAL_TTL_MS) { fsDeleteSignal(docId); return; }
+  if (d.type === 'offer') {
+    var pc = fsGetPC(from);
+    var offer = { type: 'offer', sdp: d.sdp && d.sdp.sdp };
+    if (!offer.sdp) { fsDeleteSignal(docId); return; }
+    pc.setRemoteDescription(new RTCSessionDescription(offer)).then(function () {
+      fsFlushCandidates(from);
+      return pc.createAnswer();
+    }).then(function (answer) {
+      return pc.setLocalDescription(answer);
+    }).then(function () {
+      fsSendSignal(from, 'answer', pc.localDescription);
+      fsDeleteSignal(docId);
+    }).catch(function () { /* dobara offer aayega ya prune hoga */ });
+  } else if (d.type === 'answer') {
+    var pc2 = rtcPeers[from];
+    if (pc2 && pc2.signalingState === 'have-local-offer' && d.sdp && d.sdp.sdp) {
+      pc2.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: d.sdp.sdp })).then(function () {
+        fsFlushCandidates(from);
+      }).catch(function () { /* ignore */ });
+    }
+    fsDeleteSignal(docId);
+  } else if (d.type === 'candidate') {
+    var cand = d.candidate;
+    if (cand && cand.candidate) {
+      /* Offer se pehle aaya candidate bhi queue karo — PC abhi na ho to
+         bana lo (offer aate hi wahi PC use hoga, aur queue flush ho
+         jayega). Warna early candidates gum ho jate hain: initiator ke
+         pehle candidates offer se pehle pahunch sakte hain, aur agar
+         gathering jaldi khatam ho to receiver ke paas koi remote
+         candidate nahi rehta — ICE kabhi connect nahi hota. */
+      var pc3 = fsGetPC(from);
+      if (pc3.remoteDescription) {
+        pc3.addIceCandidate(new RTCIceCandidate(cand)).catch(function () { /* ignore */ });
+      } else {
+        (fsPendingCandidates[from] = fsPendingCandidates[from] || []).push(cand);
+      }
+    }
+    fsDeleteSignal(docId);
+  } else {
+    fsDeleteSignal(docId);
+  }
+}
+
+function fsFlushCandidates(pid) {
+  var pc = rtcPeers[pid];
+  var list = fsPendingCandidates[pid];
+  if (!pc || !pc.remoteDescription || !list) return;
+  delete fsPendingCandidates[pid];
+  list.forEach(function (c) {
+    if (c && c.candidate) pc.addIceCandidate(new RTCIceCandidate(c)).catch(function () { /* ignore */ });
+  });
+}
+
+function fsSendSignal(toPid, type, sdp, candidate) {
+  var api = fsApi(); if (!api || !roomCode) return;
+  var data = { from: fsMyPid, to: toPid, type: type, createdAt: api.serverTimestamp() };
+  if (sdp) data.sdp = { type: sdp.type, sdp: sdp.sdp };
+  if (candidate) data.candidate = {
+    candidate: candidate.candidate,
+    sdpMid: (typeof candidate.sdpMid === 'string') ? candidate.sdpMid : null,
+    sdpMLineIndex: (typeof candidate.sdpMLineIndex === 'number') ? candidate.sdpMLineIndex : null
+  };
+  api.addDoc(fsSignalsCol(api), data).catch(function () { /* ignore — audit dobara try karega */ });
+}
+
+function fsDeleteSignal(docId) {
+  var api = fsApi(); if (!api || !roomCode) return;
+  api.deleteDoc(api.doc(api.db, 'rooms', roomCode, 'signals', docId)).catch(function () { /* ignore */ });
+}
+
+function fsGetPC(pid) {
+  if (rtcPeers[pid]) return rtcPeers[pid];
+  var pc = new RTCPeerConnection(PEER_ICE_CONFIG);
+  rtcPeers[pid] = pc;
+  if (localStream) {
+    try {
+      localStream.getAudioTracks().forEach(function (t) { pc.addTrack(t, localStream); });
+    } catch (e) { /* ignore */ }
+  }
+  pc.ontrack = function (ev) {
+    if (ev.streams && ev.streams[0]) attachRemoteStream(pid, ev.streams[0]);
+  };
+  pc.onicecandidate = function (ev) {
+    if (ev.candidate) {
+      try { fsSendSignal(pid, 'candidate', null, ev.candidate.toJSON()); } catch (e) { /* ignore */ }
+    }
+  };
+  pc.ondatachannel = function (ev) { fsWireChannel(pid, ev.channel); };
+  pc.onconnectionstatechange = function () {
+    if (pc.connectionState === 'failed') {
+      fsClosePC(pid);
+      removeParticipant(pid);
+      if (pid === currentHostId) fsMaybeElectHost();
+    }
+  };
+  return pc;
+}
+
+function fsClosePC(pid) {
+  var pc = rtcPeers[pid];
+  if (pc) { try { pc.close(); } catch (e) { /* ignore */ } delete rtcPeers[pid]; }
+  delete rtcChannels[pid];
+  delete fsPendingCandidates[pid];
+}
+
+/* Sirf bara pid initiate karta hai (lexicographic rule — duplicate
+   connection/call na bane). Offer bhej kar data channel + audio ek saath
+   negotiate hote hain. */
+function fsConnectTo(pid) {
+  if (!pid || pid === fsMyPid) return;
+  var dc = rtcChannels[pid];
+  if (dc && dc.readyState === 'open') return;
+  var pc = rtcPeers[pid];
+  if (pc && pc.signalingState !== 'stable') return; // negotiation chal rahi hai
+  pc = fsGetPC(pid);
+  fsLastConnect[pid] = Date.now();
+  var channel;
+  try { channel = pc.createDataChannel('minsonia'); } catch (e) { return; }
+  fsWireChannel(pid, channel);
+  pc.createOffer().then(function (offer) {
+    return pc.setLocalDescription(offer);
+  }).then(function () {
+    fsSendSignal(pid, 'offer', pc.localDescription);
+  }).catch(function () { /* offer fail — audit/prune handle karega */ });
+}
+
+function fsWireChannel(pid, dc) {
+  rtcChannels[pid] = dc;
+  dc.onopen = function () {
+    if (pid === currentHostId && !isHost) {
+      hostConn = dc;
+      fsSendTo(pid, { type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto });
+    }
+  };
+  dc.onmessage = function (ev) {
+    var msg = null;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg && msg.type === 'hello') {
+      handleHello({ peer: pid, send: function (m) { fsSendTo(pid, m); } }, msg);
+      return;
+    }
+    handleMessage(pid, msg);
+  };
+  dc.onclose = function () { fsOnChannelClosed(pid); };
+  dc.onerror = function () { fsOnChannelClosed(pid); };
+}
+
+function fsSendTo(pid, msg) {
+  var dc = rtcChannels[pid];
+  if (!dc || dc.readyState !== 'open') return;
+  try { dc.send(JSON.stringify(msg)); } catch (e) { /* ignore */ }
+}
+
+function fsOnChannelClosed(pid) {
+  delete rtcChannels[pid];
+  if (participants[pid]) {
+    removeParticipant(pid);
+    if (pid === currentHostId) fsMaybeElectHost();
+  }
+}
+
+function fsStartHeartbeat() {
+  fsStopHeartbeat();
+  fsHeartbeat = setInterval(function () {
+    var api = fsApi(); if (!api || !roomCode || !fsMyPid) return;
+    api.updateDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), { lastSeen: api.serverTimestamp() }).catch(function () { /* ignore */ });
+  }, FS_HEARTBEAT_MS);
+  fsPruneTimer = setInterval(function () { fsPruneStale(); fsAuditConnections(); }, FS_HEARTBEAT_MS);
+}
+
+function fsStopHeartbeat() {
+  if (fsHeartbeat) { clearInterval(fsHeartbeat); fsHeartbeat = null; }
+  if (fsPruneTimer) { clearInterval(fsPruneTimer); fsPruneTimer = null; }
+  if (fsElectTimer) { clearTimeout(fsElectTimer); fsElectTimer = null; }
+}
+
+function fsPruneStale() {
+  if (signalMode !== 'firestore' || !roomCode) return;
+  var now = Date.now(), hostGone = false;
+  Object.keys(fsSeen).forEach(function (pid) {
+    if (pid === fsMyPid) return;
+    if (now - fsSeen[pid] > FS_STALE_MS) {
+      delete fsSeen[pid];
+      if (pid === currentHostId) hostGone = true;
+      removeParticipant(pid);
+    }
+  });
+  if (hostGone) fsMaybeElectHost();
+}
+
+/* Khoya hua offer/answer dobara banao — flaky net par signal doc gum ho
+   jaye to connection hamesha ke liye atki na rahe. Sirf bara pid retry
+   karta hai (lexicographic rule). Data channel 'connecting' ho to ICE
+   pehle se kaam kar raha hai — dobara offer bhejne se kuchh nahi hoga,
+   sirf signal docs barhenge (Firestore quota jalegi). */
+function fsAuditConnections() {
+  if (signalMode !== 'firestore' || !roomCode) return;
+  Object.keys(participants).forEach(function (pid) {
+    if (pid === fsMyPid) return;
+    var dc = rtcChannels[pid];
+    if (dc && dc.readyState === 'open') return;
+    if (dc && dc.readyState === 'connecting') return; // ICE already working — renegotiation bekaar hai
+    var pc = rtcPeers[pid];
+    var last = fsLastConnect[pid] || 0;
+    if (pc && pc.signalingState === 'have-local-offer' && Date.now() - last > 30000) {
+      fsClosePC(pid); pc = null; // jawab kabhi nahi aaya — saaf karke dobara
+    } else if (pc && pc.signalingState !== 'stable') return; // negotiation chal rahi hai
+    if (Date.now() - last < 10000) return;
+    maybeConnectTo(pid);
+  });
+}
+
+/* Host election — sirf sab se pehle join karne wala (joinedAt sab se
+   purana) elect karta hai, 3s wait ke baad (taaki sab ko host-gone ka
+   pata chal jaye aur race na ho). */
+function fsMaybeElectHost() {
+  if (signalMode !== 'firestore' || isHost || !roomCode || !fsMyPid) return;
+  if (participants[currentHostId]) return; // host maujood hai
+  var present = Object.keys(participants).filter(function (id) { return id !== fsMyPid; });
+  var myJoined = fsJoinedAt[fsMyPid];
+  if (!myJoined) return;
+  for (var i = 0; i < present.length; i++) {
+    var other = fsJoinedAt[present[i]];
+    if (other && other < myJoined) return; // koi aur mujh se pehle ka — woh elect karega
+  }
+  if (fsElectTimer) return;
+  fsElectTimer = setTimeout(function () {
+    fsElectTimer = null;
+    if (signalMode !== 'firestore' || isHost || !roomCode) return;
+    if (participants[currentHostId]) return;
+    fsClaimHost();
+  }, 3000);
+}
+
+/* Host claim — transaction se: sirf tab jab purana host waqai gaya ho
+   (uski participant doc na ho, ya lastSeen 60s+ purana ho). Do electors
+   ki race mein transaction dobara chal kar ek ko 'taken' dega. */
+function fsClaimHost() {
+  var api = fsApi(); if (!api || !roomCode || !fsMyPid) return;
+  var roomRef = api.doc(api.db, 'rooms', roomCode);
+  var selfRef = api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid);
+  var wasLocked = roomLocked;
+  api.runTransaction(api.db, function (tx) {
+    return tx.get(roomRef).then(function (roomSnap) {
+      if (!roomSnap.exists()) throw new Error('no-room');
+      var d = roomSnap.data() || {};
+      var oldHost = d.hostPid || '';
+      if (oldHost && oldHost !== currentHostId) throw new Error('taken');
+      if (!oldHost) {
+        var upd = { hostPid: fsMyPid };
+        if (wasLocked) upd.locked = false;
+        tx.update(roomRef, upd);
+        tx.update(selfRef, { isHost: true });
+        return;
+      }
+      var hostRef = api.doc(api.db, 'rooms', roomCode, 'participants', oldHost);
+      return tx.get(hostRef).then(function (hostSnap) {
+        if (hostSnap.exists()) {
+          var hd = hostSnap.data() || {};
+          var ms = (hd.lastSeen && hd.lastSeen.toMillis) ? hd.lastSeen.toMillis() : 0;
+          if (Date.now() - ms < FS_STALE_MS) throw new Error('taken');
+        }
+        var upd2 = { hostPid: fsMyPid };
+        if (wasLocked) upd2.locked = false;
+        tx.update(roomRef, upd2);
+        tx.update(selfRef, { isHost: true });
+      });
+    });
+  }).then(function () {
+    isHost = true;
+    currentHostId = fsMyPid;
+    var badge = $('host-badge');
+    if (badge) badge.classList.remove('hidden');
+    if (wasLocked) {
+      roomLocked = false;
+      var lockBtn = $('btn-lock');
+      if (lockBtn) lockBtn.textContent = 'Room Lock Karo';
+      updateLockBadge();
+      broadcast({ type: 'room-lock', locked: false });
+    }
+    refreshHostButtons();
+    reassignSeats();
+    Object.keys(participants).forEach(function (pid) {
+      if (pid !== fsMyPid) maybeConnectTo(pid);
+    });
+    broadcast({ type: 'new-host', hostId: currentHostId });
+    setRoomStatus(wasLocked
+      ? 'Tum ab host ho — host badalte hi room unlock ho gaya hai, dobara lock kar sakte ho.'
+      : 'Tum ab host ho — naye log tumse connect honge.');
+  }).catch(function (e) {
+    if (e && e.message === 'taken') {
+      setTimeout(function () { if (!isHost && roomCode && roomJoined()) connectToHost(); }, 1500);
+    } else if (e && e.message !== 'no-room') {
+      setRoomStatus('Host badalne mein masla — dobara try karo.');
+    }
+  });
+}
+
+function fsTeardown() {
+  fsStopListeners();
+  fsStopHeartbeat();
+  Object.keys(rtcPeers).forEach(function (pid) {
+    try { rtcPeers[pid].close(); } catch (e) { /* ignore */ }
+  });
+  rtcPeers = {}; rtcChannels = {}; fsPendingCandidates = {};
+  fsSeen = {}; fsJoinedAt = {}; fsLastConnect = {};
+  fsMyPid = '';
+}
+
+function fsLeaveCleanup() {
+  /* Apni participant doc mitao (best effort — fail ho to stale-prune
+     60s mein saaf kar dega). Signals chhod do — TTL + delete-on-process
+     unhe saaf kar deta hai. */
+  var api = fsApi();
+  if (api && roomCode && fsMyPid) {
+    api.deleteDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid)).catch(function () { /* ignore */ });
+  }
+  fsTeardown();
 }
 
 /* ---------------- Room lifecycle ---------------- */
@@ -951,7 +1557,7 @@ function enterRoomUI() {
   addRoomSystemMessages();
   addPoints(5);
   if (pointsTimer) clearInterval(pointsTimer);
-  pointsTimer = setInterval(function () { if (peer) addPoints(1); }, 60000);
+  pointsTimer = setInterval(function () { if (roomJoined()) addPoints(1); }, 60000);
   var url = location.pathname + '?room=' + roomCode;
   history.replaceState(null, '', url);
 }
@@ -990,6 +1596,13 @@ function hostKick(peerId) {
   broadcast({ type: 'kick', peerId: peerId });
   removeParticipant(peerId);
   broadcast({ type: 'peer-left', peerId: peerId });
+  /* Firestore mode: uski participant doc bhi mitao (warna dobara join
+     par 'added' event use wapas la sakta hai) + connection band karo. */
+  if (signalMode === 'firestore') {
+    fsClosePC(peerId);
+    var api = fsApi();
+    if (api && roomCode) api.deleteDoc(api.doc(api.db, 'rooms', roomCode, 'participants', peerId)).catch(function () { /* ignore */ });
+  }
   setRoomStatus(name + ' ko room se nikaal diya.');
 }
 
@@ -1015,6 +1628,12 @@ function toggleRoomLock() {
   }
   roomLocked = !roomLocked;
   broadcast({ type: 'room-lock', locked: roomLocked });
+  /* Firestore mode: room doc bhi update karo — join karne walon ko
+     lock state seedha room doc se mile. */
+  if (signalMode === 'firestore') {
+    var api = fsApi();
+    if (api && roomCode) api.updateDoc(api.doc(api.db, 'rooms', roomCode), { locked: roomLocked }).catch(function () { /* ignore */ });
+  }
   updateLockBadge();
   renderSeats();
   var btn = $('btn-lock');
@@ -1071,6 +1690,10 @@ async function submitReport() {
   }
 }
 
+function roomJoined() {
+  return signalMode === 'firestore' ? !!fsMyPid : !!peer;
+}
+
 function peerJsReady() {
   if (typeof Peer !== 'undefined') return true;
   var msg = 'Voice system load nahi hua — page dobara kholo (internet slow ho sakta hai).';
@@ -1084,7 +1707,6 @@ function createRoom() {
   peerAttempts = 1;
   peerRetryToken++;
   if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
-  if (!peerJsReady()) return;
   if (!micAvailable()) {
     roomActionFailed('create', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
     return;
@@ -1103,15 +1725,22 @@ function createRoom() {
     isHost = true;
     joinCompleted = true;
     showActionBanner('Room ban raha hai…', 'progress', false);
-    /* new Peer() sync throw bhi ho sakta hai (e.g. browser mein WebRTC hi
-       nahi) — use yahin pakdo, warna ghalat "Mic nahi mila" message aata hai. */
-    try {
-      tryCreateHostPeer();
-    } catch (e) {
-      stopLocalStream();
-      joinCompleted = false;
-      roomActionFailed('create', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
-    }
+    /* Pehle Firestore signalling try karo (user ke phone par Firebase
+       kaam karta hai); na chale to PeerJS fallback (uske apne retry +
+       timeout hain). new Peer() sync throw bhi ho sakta hai (e.g. browser
+       mein WebRTC hi nahi) — use yahin pakdo, warna ghalat "Mic nahi
+       mila" message aata hai. */
+    fsProbe().then(function (mode) {
+      if (mode === 'ok') { fsCreateRoom(); return; }
+      if (!peerJsReady()) { stopLocalStream(); joinCompleted = false; return; }
+      try {
+        tryCreateHostPeer();
+      } catch (e) {
+        stopLocalStream();
+        joinCompleted = false;
+        roomActionFailed('create', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
+      }
+    });
   }).catch(function (err) {
     roomActionFailed('create', micErrorMessage(err));
   });
@@ -1222,7 +1851,6 @@ function joinRoom() {
   peerAttempts = 1;
   peerRetryToken++;
   if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
-  if (!peerJsReady()) return;
   if (!micAvailable()) {
     roomActionFailed('join', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
     return;
@@ -1245,7 +1873,12 @@ function joinRoom() {
   getMicWithTimeout().then(function (stream) {
     localStream = stream;
     isHost = false;
-    tryJoinPeer();
+    /* Pehle Firestore signalling try karo; na chale to PeerJS fallback. */
+    fsProbe().then(function (mode) {
+      if (mode === 'ok') { fsJoinRoom(); return; }
+      if (!peerJsReady()) { stopLocalStream(); return; }
+      tryJoinPeer();
+    });
   }).catch(function (err) {
     roomActionFailed('join', micErrorMessage(err));
   });
@@ -1309,6 +1942,10 @@ function tryJoinPeer() {
 }
 
 function leaveRoom(notice) {
+  /* Firestore mode mein pehle apni participant doc mitao — warna baaki
+     logon ko 60s tak lagega ke tum abhi room mein ho. */
+  if (signalMode === 'firestore') fsLeaveCleanup();
+  signalMode = null;
   if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
   peerRetryToken++; /* pending retry radd — leave ke baad naya Peer na bane */
   if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
@@ -1383,7 +2020,7 @@ function toggleMute() {
 function sendChat() {
   var input = $('chat-input');
   var text = (input.value || '').trim();
-  if (!text || !peer) return;
+  if (!text || !roomJoined()) return;
   addChatMessage(myName + ' (Tum)', text, true);
   broadcast({ type: 'chat', name: myName, text: text });
   input.value = '';
@@ -1402,7 +2039,7 @@ function showReaction(name, emoji) {
 }
 
 function sendReaction(emoji) {
-  if (!peer) return;
+  if (!roomJoined()) return;
   showReaction(myName + ' (Tum)', emoji);
   addPoints(1);
   broadcast({ type: 'reaction', name: myName, emoji: emoji });
@@ -1679,7 +2316,7 @@ if (typeof document !== 'undefined') {
 
     /* Warn before accidentally closing a live room. */
     window.addEventListener('beforeunload', function (e) {
-      if (peer) { e.preventDefault(); e.returnValue = ''; }
+      if (roomJoined()) { e.preventDefault(); e.returnValue = ''; }
     });
   });
 }
@@ -1694,5 +2331,27 @@ if (typeof module !== 'undefined' && module.exports) {
     sanitizeName: sanitizeName,
     escapeHtml: escapeHtml,
     ROOM_WORDS: ROOM_WORDS
+  };
+}
+
+/* Browser mein test hooks (headless Chromium e2e tests ke liye). */
+if (typeof window !== 'undefined') {
+  window.__msDebug = {
+    get signalMode() { return signalMode; },
+    get fsProbeResult() { return fsProbeResult; },
+    get roomCode() { return roomCode; },
+    get myPeerId() { return myPeerId; },
+    get isHost() { return isHost; },
+    get joinCompleted() { return joinCompleted; },
+    get participants() { return participants; },
+    get rtcPeers() { return rtcPeers; },
+    get rtcChannels() { return rtcChannels; },
+    fsProbe: fsProbe,
+    fsCreateRoom: fsCreateRoom,
+    fsJoinRoom: fsJoinRoom,
+    fsConnectTo: fsConnectTo,
+    fsClaimHost: fsClaimHost,
+    fsTeardown: fsTeardown,
+    leaveRoom: leaveRoom
   };
 }

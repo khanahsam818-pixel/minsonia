@@ -109,9 +109,26 @@ var reactionTimer = null;
 var joinWatchdog = null;  // join ke baad host ka jawab na aaye to room se nikaalo
 var lastRoomAction = null; // 'create' | 'join' — banner ke Retry button ke liye
 var MIC_TIMEOUT_MS = 15000; // mic permission ka jawab na aaye to itne mein haar maano
-var VOICE_PROBE_TIMEOUT_MS = 10000;
+var VOICE_PROBE_TIMEOUT_MS = 20000; // probe sirf early warning hai — slow net par 10s kam tha
 var PEER_OPEN_TIMEOUT_MS = 30000; // FIX 30 Nov 2026: slow net (user ka 0.35 KB/s) par wss handshake 10s se zyada leta hai — server up tha, phir bhi room 10s timeout par fail hua
 var JOIN_WELCOME_TIMEOUT_MS = 20000; // host ka 'welcome' slow net par der se aa sakta hai
+var PEER_CONNECT_ATTEMPTS = 3; // FIX 30 Nov 2026: pehle Peer error par foran haar maan lete the — Cloudflare challenge / network blip / stale ID par fresh Peer se itni dafa dobara try karo
+var PEER_RETRY_DELAY_MS = 2000; // koshishon ke beech ka waqfa
+/* FIX 30 Nov 2026: PeerJS library ke default ICE config mein mare hue TURN
+   hosts hain (turn.peerjs.com NXDOMAIN — PeerJS ne free TURN relay band kar
+   diya; DoH se verify kiya). Dead TURN se calls ka ICE atak sakta hai. Sirf
+   Google STUN rakho — TURN ki zaroorat ho to working TURN baad mein add hoga. */
+var PEER_ICE_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' }
+  ],
+  sdpSemantics: 'unified-plan'
+};
+var peerAttempts = 0;    // current create/join action mein Peer koshishen (1 se shuru)
+var peerRetryTimer = null;
+var peerRetryToken = 0;   // leave/create/join par badhta hai — purani retry radd karne ke liye
 
 /* ---------------- Room v2 — seats, themes, points ------------------------- */
 var SEAT_COUNT = 8;         // mesh voice 4-8 logon ke liye best hai
@@ -575,18 +592,17 @@ function setupPeer(p, isHostPeer) {
          else became host first. The caller handles reconnecting. */
     } else if (err) {
       setRoomStatus('Connection masla: ' + (err.type || 'unknown'));
-      /* Room banate/join karte waqt socket/server error aaye to foran fail
-         karo — 30s timeout ka wait mat karo. Transient drops
-         ('disconnected'/'socket-closed'/'webrtc') par timeout ko faisla
-         karne do, kyunke PeerJS khud reconnect karta hai. */
+      /* FIX 30 Nov 2026: pehle error par foran haar maan lete the. Retryable
+         errors (socket/server/network) par peerOpenFailed dobara try karta
+         hai (max 3 koshish); deterministic errors par foran fail hota hai.
+         Transient drops ('disconnected'/'socket-closed'/'webrtc') par timeout
+         ko faisla karne do, kyunke PeerJS khud reconnect karta hai. */
       if ($('screen-room') && $('screen-room').classList.contains('hidden')
           && err.type !== 'disconnected' && err.type !== 'socket-closed' && err.type !== 'webrtc') {
-        try { if (peer) { peer._msDead = true; peer.destroy(); } } catch (e) { /* ignore */ }
+        var cur = peer;
+        try { if (cur) { cur._msDead = true; cur.destroy(); } } catch (e) { /* ignore */ }
         peer = null;
-        stopLocalStream();
-        joinCompleted = false;
-        roomActionFailed(lastRoomAction === 'join' ? 'join' : 'create',
-          'Voice server se connection nahi ho saka — internet check karo ya Wi-Fi try karo.');
+        peerOpenFailed(err.type || 'unknown', cur);
       }
     }
   });
@@ -799,7 +815,7 @@ function onHostLost() {
 function tryClaimHost() {
   var hp;
   try {
-    hp = new Peer(hostPeerId(roomCode));
+    hp = new Peer(hostPeerId(roomCode), { config: PEER_ICE_CONFIG });
   } catch (e) {
     setRoomStatus('Naya host nahi ban saka — page dobara kholo ya room dobara banao.');
     return;
@@ -1065,6 +1081,9 @@ function peerJsReady() {
 
 function createRoom() {
   lastRoomAction = 'create';
+  peerAttempts = 1;
+  peerRetryToken++;
+  if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
   if (!peerJsReady()) return;
   if (!micAvailable()) {
     roomActionFailed('create', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
@@ -1087,7 +1106,7 @@ function createRoom() {
     /* new Peer() sync throw bhi ho sakta hai (e.g. browser mein WebRTC hi
        nahi) — use yahin pakdo, warna ghalat "Mic nahi mila" message aata hai. */
     try {
-      tryCreateHostPeer(0);
+      tryCreateHostPeer();
     } catch (e) {
       stopLocalStream();
       joinCompleted = false;
@@ -1098,15 +1117,65 @@ function createRoom() {
   });
 }
 
+/* FIX 30 Nov 2026 — Peer connect retry: pehle Peer error (socket-error /
+   server-error / network) par foran haar maan lete the. Cloudflare challenge,
+   network blip ya stale ID par fresh Peer se dobara try karo (max 3 koshish
+   per action). Deterministic errors (invalid-id, browser-incompatible,
+   ssl-unavailable, invalid-key) par retry bekaar hai — foran fail hota hai,
+   error type ke saath taaki agle screenshot se asal wajah pata chale. */
+var PEER_RETRYABLE_ERRORS = ['socket-error', 'server-error', 'network', 'timeout', 'unavailable-id'];
+
+function peerOpenFailed(errType, p) {
+  /* Sirf landing par aur sirf current attempt ke liye. Khule room ke errors
+     ya stale peer ke late errors yahan nahi aate. */
+  if (!$('screen-room') || !$('screen-room').classList.contains('hidden')) return false;
+  if (p && peer !== null && peer !== p) return false;
+  if (PEER_RETRYABLE_ERRORS.indexOf(errType) === -1) {
+    peerFailFinally(errType);
+    return false;
+  }
+  if (peerAttempts < PEER_CONNECT_ATTEMPTS) {
+    peerAttempts++;
+    var tok = peerRetryToken;
+    showActionBanner('Dobara connect ho rahe hain… (koshish ' + peerAttempts + '/' + PEER_CONNECT_ATTEMPTS + ')', 'progress', false);
+    if (peerRetryTimer) clearTimeout(peerRetryTimer);
+    peerRetryTimer = setTimeout(function () {
+      peerRetryTimer = null;
+      if (tok !== peerRetryToken) return; /* beech mein leave / naya action */
+      retryPeerOpen();
+    }, PEER_RETRY_DELAY_MS);
+    return true;
+  }
+  peerFailFinally(errType);
+  return false;
+}
+
+function retryPeerOpen() {
+  try {
+    if (lastRoomAction === 'join') tryJoinPeer();
+    else tryCreateHostPeer();
+  } catch (e) {
+    peerFailFinally('peerjs-error');
+  }
+}
+
+function peerFailFinally(errType) {
+  if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
+  stopLocalStream();
+  joinCompleted = false;
+  roomActionFailed(lastRoomAction === 'join' ? 'join' : 'create',
+    'Voice server se connection nahi ho saka (' + (errType || 'unknown') + ') — internet check karo ya Wi-Fi try karo.');
+}
+
 /* Host peer banao — code takra jaye (unavailable-id) to naya code bana kar
    dobara try karo; peer khule hi nahi to user ko atakne mat do. */
-function tryCreateHostPeer(attempt) {
+function tryCreateHostPeer() {
   roomCode = generateRoomCode();
   myPeerId = hostPeerId(roomCode);
   currentHostId = myPeerId;
   var p;
   try {
-    p = new Peer(myPeerId);
+    p = new Peer(myPeerId, { config: PEER_ICE_CONFIG });
   } catch (e) {
     /* Caller (createRoom) isko pakadta hai — yahan dobara mat chhupao. */
     throw e;
@@ -1126,9 +1195,9 @@ function tryCreateHostPeer(attempt) {
     enterRoomUI();
   });
   p.on('error', function (err) {
-    if (err && err.type === 'unavailable-id' && attempt < 2) {
-      try { p.destroy(); } catch (e) { /* ignore */ }
-      tryCreateHostPeer(attempt + 1);
+    if (err && err.type === 'unavailable-id') {
+      if (peer === p) { try { p.destroy(); } catch (e) { /* ignore */ } peer = null; }
+      peerOpenFailed('unavailable-id', p);
     }
   });
   /* Slow net: 10s par progress dikhao (user ko lage kaam ho raha hai),
@@ -1143,15 +1212,16 @@ function tryCreateHostPeer(attempt) {
       p._msDead = true;
       try { p.destroy(); } catch (e) { /* ignore */ }
       peer = null;
-      stopLocalStream();
-      joinCompleted = false;
-      roomActionFailed('create', 'Voice server se connect nahi ho saka — internet bahut slow hai ya voice server band hai. Wi-Fi par try karo ya Dobara Try Karo dabao.');
+      peerOpenFailed('timeout', p);
     }
   }, PEER_OPEN_TIMEOUT_MS);
 }
 
 function joinRoom() {
   lastRoomAction = 'join';
+  peerAttempts = 1;
+  peerRetryToken++;
+  if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
   if (!peerJsReady()) return;
   if (!micAvailable()) {
     roomActionFailed('join', 'Mic ke liye secure connection (HTTPS) chahiye — link https se kholo.');
@@ -1175,60 +1245,72 @@ function joinRoom() {
   getMicWithTimeout().then(function (stream) {
     localStream = stream;
     isHost = false;
-    myPeerId = makePeerId(roomCode);
-    currentHostId = hostPeerId(roomCode);
-    var p;
-    try {
-      p = new Peer(myPeerId);
-    } catch (e) {
-      stopLocalStream();
-      roomActionFailed('join', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
-      return;
-    }
-    peer = p;
-    setupPeer(p, false);
-    var opened = false;
-    p.on('open', function () {
-      /* FIX: timeout ke baad late 'open' aaye to destroyed peer par room mat kholo. */
-      if (p._msDead) return;
-      opened = true;
-      connectToHost();
-      setButtonsDisabled(false);
-      hideActionBanner();
-      saveRecentRoom(roomCode);
-      enterRoomUI();
-      setRoomStatus('Host se connect ho rahe hain…');
-      /* FIX: peer khul gaya lekin host ne 'welcome' na bheja to user khaali
-         room mein hamesha ke liye phans jata tha — 10 second mein jawab na
-         aaye to room se nikaal kar saaf wajah batao. */
-      if (joinWatchdog) clearTimeout(joinWatchdog);
-      joinWatchdog = setTimeout(function () {
-        if (!joinCompleted && peer) {
-          leaveRoom('Host se jawab nahi mila — room band ho gaya ho sakta hai. Code dobara check karo ya dobara try karo.');
-        }
-      }, JOIN_WELCOME_TIMEOUT_MS);
-    });
-    /* Slow net: 10s par progress, 30s par haar — create jaisa hi. */
-    setTimeout(function () {
-      if (!opened && peer === p) {
-        showActionBanner('Abhi bhi connect ho rahe hain — net slow hai, thoda aur wait karo…', 'progress', false);
-      }
-    }, 10000);
-    setTimeout(function () {
-      if (!opened && peer === p) {
-        p._msDead = true;
-        try { p.destroy(); } catch (e) { /* ignore */ }
-        peer = null;
-        stopLocalStream();
-        roomActionFailed('join', 'Room se connect nahi ho saka — internet bahut slow hai ya voice server band hai. Wi-Fi par try karo ya Dobara Try Karo dabao.');
-      }
-    }, PEER_OPEN_TIMEOUT_MS);
+    tryJoinPeer();
   }).catch(function (err) {
     roomActionFailed('join', micErrorMessage(err));
   });
 }
 
+/* Join ke liye Peer banao — create jaisa hi retry logic (peerOpenFailed). */
+function tryJoinPeer() {
+  myPeerId = makePeerId(roomCode);
+  currentHostId = hostPeerId(roomCode);
+  var p;
+  try {
+    p = new Peer(myPeerId, { config: PEER_ICE_CONFIG });
+  } catch (e) {
+    stopLocalStream();
+    roomActionFailed('join', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
+    return;
+  }
+  peer = p;
+  setupPeer(p, false);
+  var opened = false;
+  p.on('open', function () {
+    /* FIX: timeout ke baad late 'open' aaye to destroyed peer par room mat kholo. */
+    if (p._msDead) return;
+    opened = true;
+    connectToHost();
+    setButtonsDisabled(false);
+    hideActionBanner();
+    saveRecentRoom(roomCode);
+    enterRoomUI();
+    setRoomStatus('Host se connect ho rahe hain…');
+    /* FIX: peer khul gaya lekin host ne 'welcome' na bheja to user khaali
+       room mein hamesha ke liye phans jata tha — 10 second mein jawab na
+       aaye to room se nikaal kar saaf wajah batao. */
+    if (joinWatchdog) clearTimeout(joinWatchdog);
+    joinWatchdog = setTimeout(function () {
+      if (!joinCompleted && peer) {
+        leaveRoom('Host se jawab nahi mila — room band ho gaya ho sakta hai. Code dobara check karo ya dobara try karo.');
+      }
+    }, JOIN_WELCOME_TIMEOUT_MS);
+  });
+  p.on('error', function (err) {
+    if (err && err.type === 'unavailable-id') {
+      if (peer === p) { try { p.destroy(); } catch (e) { /* ignore */ } peer = null; }
+      peerOpenFailed('unavailable-id', p);
+    }
+  });
+  /* Slow net: 10s par progress, 30s par haar — create jaisa hi. */
+  setTimeout(function () {
+    if (!opened && peer === p) {
+      showActionBanner('Abhi bhi connect ho rahe hain — net slow hai, thoda aur wait karo…', 'progress', false);
+    }
+  }, 10000);
+  setTimeout(function () {
+    if (!opened && peer === p) {
+      p._msDead = true;
+      try { p.destroy(); } catch (e) { /* ignore */ }
+      peer = null;
+      peerOpenFailed('timeout', p);
+    }
+  }, PEER_OPEN_TIMEOUT_MS);
+}
+
 function leaveRoom(notice) {
+  if (peerRetryTimer) { clearTimeout(peerRetryTimer); peerRetryTimer = null; }
+  peerRetryToken++; /* pending retry radd — leave ke baad naya Peer na bane */
   if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
   if (pointsTimer) { clearInterval(pointsTimer); pointsTimer = null; }
   hideActionBanner();

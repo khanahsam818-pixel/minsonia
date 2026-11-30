@@ -10,6 +10,11 @@
    Console mein dobara paste kar ke Publish dabana ZAROORI hai, warna
    purane rules hi chalte rahenge.
 
+   ⚠️ 30 Nov 2026 audit round (roles + co-host): rooms update mein
+   'coHostPid' aur participants mein 'role'/'handRaised' add hue hain —
+   ye file phir se publish karni hogi, warna listener/co-host kaam nahi
+   karenge (Firestore path tab tak purane fields par chalta rahega).
+
    Usool:
    - Har kaam ke liye login zaroori hai (request.auth != null).
    - Apni profile sirf tum khud badal sakte ho.
@@ -177,31 +182,38 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       // Room banao: code pattern + sirf ye fields, sahi types/sizes.
+      // coHostPid (30 Nov 2026): host jis ko co-host banaye — '' = koi nahi.
       allow create: if code.matches('^[A-Z]{3,10}-[0-9]{4}$')
-        && request.resource.data.keys().hasOnly(['topic', 'theme', 'locked', 'hostPid', 'createdAt', 'expiresAt'])
+        && request.resource.data.keys().hasOnly(['topic', 'theme', 'locked', 'hostPid', 'coHostPid', 'createdAt', 'expiresAt'])
         && request.resource.data.topic is string
         && request.resource.data.topic.size() <= 60
         && request.resource.data.theme in ['chai', 'raat', 'mehfil', 'garage']
         && request.resource.data.locked is bool
         && request.resource.data.hostPid is string
         && request.resource.data.hostPid.size() <= 64
+        && request.resource.data.coHostPid is string
+        && request.resource.data.coHostPid.size() <= 64
         && request.resource.data.createdAt is timestamp
         && request.resource.data.expiresAt is number;
-      // Update: sirf lock/theme/topic/host badal sakte ho, baaki nahi.
+      // Update: sirf lock/theme/topic/host/co-host badal sakte ho, baaki nahi.
       allow update: if request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['locked', 'theme', 'topic', 'hostPid'])
+          .hasOnly(['locked', 'theme', 'topic', 'hostPid', 'coHostPid'])
         && request.resource.data.topic is string
         && request.resource.data.topic.size() <= 60
         && request.resource.data.theme in ['chai', 'raat', 'mehfil', 'garage']
         && request.resource.data.locked is bool
         && request.resource.data.hostPid is string
-        && request.resource.data.hostPid.size() <= 64;
+        && request.resource.data.hostPid.size() <= 64
+        && request.resource.data.coHostPid is string
+        && request.resource.data.coHostPid.size() <= 64;
       allow delete: if false;
 
       /* ----- Participants ----- */
       match /participants/{pid} {
         allow get, list: if true;
-        allow create: if request.resource.data.keys().hasOnly(['name', 'uid', 'photo', 'isHost', 'joinedAt', 'lastSeen'])
+        // role (30 Nov 2026): 'speaker' (seat + mic) ya 'listener' (sirf
+        // suno, seat nahi) — handRaised = listener ne bolne ke liye haath uthaya.
+        allow create: if request.resource.data.keys().hasOnly(['name', 'uid', 'photo', 'isHost', 'role', 'handRaised', 'joinedAt', 'lastSeen'])
           && request.resource.data.name is string
           && request.resource.data.name.size() <= 24
           && request.resource.data.uid is string
@@ -209,13 +221,17 @@ service cloud.firestore {
           && request.resource.data.photo is string
           && request.resource.data.photo.size() <= 500
           && request.resource.data.isHost is bool
+          && request.resource.data.role in ['speaker', 'listener']
+          && request.resource.data.handRaised is bool
           && request.resource.data.joinedAt is timestamp
           && request.resource.data.lastSeen is timestamp;
-        // Heartbeat (lastSeen) ya host flag — aur kuchh nahi.
+        // Heartbeat (lastSeen), host flag, role ya hand-raise — aur kuchh nahi.
         allow update: if request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['lastSeen', 'isHost'])
+            .hasOnly(['lastSeen', 'isHost', 'role', 'handRaised'])
           && request.resource.data.lastSeen is timestamp
-          && request.resource.data.isHost is bool;
+          && request.resource.data.isHost is bool
+          && request.resource.data.role in ['speaker', 'listener']
+          && request.resource.data.handRaised is bool;
         // Leave / stale-prune: code jaanne wala koi bhi mita sakta hai.
         allow delete: if true;
       }

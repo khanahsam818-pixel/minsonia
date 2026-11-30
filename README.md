@@ -70,7 +70,7 @@ GitHub Pages HTTPS par hota hai, is liye doston ke phone par mic bina masle ke c
 
 ## Tech (100% free)
 
-- **Voice:** WebRTC mesh audio via [PeerJS](https://peerjs.com/) free cloud signalling (`0.peerjs.com`). Library self-hosted hai (`peerjs.min.js`, v1.5.4) — koi third-party CDN load nahi. Koi API key nahi, koi account nahi.
+- **Voice (30 Nov 2026 — Firestore signalling):** WebRTC mesh audio — offer/answer/ICE candidates **Firestore** docs mein (`rooms/{code}/signals`), audio + data channel seedhe RTCPeerConnection par. Firebase user ke phone par pehle se kaam karta hai (signup/chat), is liye rooms ab usi raste se bante hain. **PeerJS free cloud (`0.peerjs.com`) sirf fallback hai** — jab Firestore rules publish na hon ya Firebase load na hua ho. Library self-hosted hai (`peerjs.min.js`, v1.5.4) — koi third-party CDN load nahi. Koi API key nahi, koi account nahi. **Rules publish karna zaroori hai** (Console → Firestore → Rules → `firestore.rules` paste → Publish), warna app PeerJS fallback par chalta rahega.
 - **Discovery:** room creator ka Peer ID hi host ID hota hai (`minsonia-<CODE>-host`). Joiner pehle host se connect hota hai, host participant list deta hai, phir sab peer-to-peer connect hote hain.
 - **Accounts + data (Phase 1a):** [Firebase](https://firebase.google.com/) Spark (free) tier — Auth (email + Google) + Firestore (profiles, friends, chats, reports). SDK CDN se aata hai (`firebase-app.js`), koi build step nahi.
 - **Stack:** static files, koi build step nahi. Firestore rules `firestore.rules` mein hain.
@@ -87,7 +87,7 @@ GitHub Pages HTTPS par hota hai, is liye doston ke phone par mic bina masle ke c
 - **Chhote rooms ke liye hai (4–8 log).** Mesh audio mein har banda har bande ko stream bhejta hai — 8 se zyada logon par phone par load aur bandwidth barh jata hai.
 - **Host migration basic hai:** host ke jaane par naya host khud chun liya jata hai, lekin us waqt naye joiners 1–2 second ruk sakte hain. Purane members ki baat chalti rehti hai.
 - **Host controls (Phase 1a mein aa gaye):** host kisi ko mute/kick kar sakta hai, room lock kar sakta hai, report kar sakta hai. Reports Firebase Console se dekhi jayengi (abhi koi admin panel nahi — Phase 1b).
-- **PeerJS free cloud par depend karta hai.** Agar PeerJS cloud down ho, rooms nahi banenge. Ye free tier ki limit hai — apna signalling server (PeerJS Server, free aur self-hosted) baad mein lagaya ja sakta hai.
+- **Firestore signalling (primary) — PeerJS sirf fallback.** Rooms ab Firebase se bante hain; PeerJS cloud down ho ya phone ke net se unreachable ho to bhi rooms banenge (jab tak Firebase chalta hai). PeerJS fallback tabhi use hota hai jab Firestore rules publish na hon ya Firebase SDK load na hua ho.
 - **Mic ke liye HTTPS ya localhost chahiye.** Plain `http://` site par phone ka mic nahi chalega — is liye GitHub Pages (HTTPS) use karo.
 
 ## Room fix round (29 Nov 2026 ~20:45)
@@ -221,7 +221,7 @@ Ahsam ne dobara try kiya to phir bhi room nahi bana — naya single error: **"Vo
 - **Error type message mein:** final error ab `(socket-error)` / `(timeout)` / `(invalid-id)` jaisa type dikhata hai — agle screenshot se asal wajah foran pata chalegi.
 - **ICE config override:** har `new Peer()` ab `{ config: PEER_ICE_CONFIG }` leta hai — sirf Google STUN (3 hosts), **dead PeerJS TURN nahi**. PeerJS `provider.options.config` se RTCPeerConnection banata hai (library source se verify kiya), is liye override asal mein lagta hai.
 - **Mic retry ke dauraan khula rehta hai** (dobara permission nahi maangta); sirf final fail par band hota hai. Leave / naya action pending retry radd kar deta hai (`peerRetryToken`).
-- **Probe timeout 10s → 20s.** Cache-buster `?v=20261130c` (6 URLs).
+- **Probe timeout 10s → 20s.** Cache-buster `?v=20261130d` (6 URLs).
 
 **Tests (iss round — headless Chromium, stub Peer + fake mic, 390px, `/tmp/minsonia-retrytest/test.js`): 32/32 PASS**
 - T1: socket-error ×2 phir open → room khulta hai (3 Peer instances), mic ON.
@@ -235,3 +235,25 @@ Ahsam ne dobara try kiya to phir bhi room nahi bana — naya single error: **"Vo
 - T9: final fail ke baad Dobara Try Karo se room khulta hai (kul 4 Peer instances).
 - Static: `node --check` sab JS OK, production defaults (30s / 3 attempts / 2s / probe 20s) file se verify, no duplicate IDs, CSS braces balanced, no stale `?v=20261130b`.
 - ⚠️ Honest limit: VM par asli wss voice test nahi ho sakta — **Ahsam ko apne phone par dobara try karna hai**. Agar phir fail ho to screenshot mein error type `(...)` dikhega — wahi asal wajah batayega. Agar retries bhi har baar fail hon to agla step Firebase signaling (Firestore) hai — 0.peerjs.com par inhisaar khatam karne ke liye.
+
+## Firestore signalling (30 Nov 2026 ~08:00)
+
+Ahsam ke phone par 3 retries bhi `(network)` par fail hue — `0.peerjs.com` uske mobile data se consistently unreachable hai. Is liye voice signalling ab **Firestore** se hoti hai (Firebase uske phone par pehle se kaam karta hai — signup/chat live prove hain).
+
+- **Transport:** Firestore sirf offer/answer/ICE ka postman hai — `rooms/{code}/signals` docs. Audio + room messages (chat, reactions, host mute/kick/lock, topic/theme, welcome) seedhe **RTCPeerConnection mesh** par (audio track + RTCDataChannel). Existing message protocol (`handleMessage`, `broadcast`) waisa ka waisa reuse — sirf transport badla.
+- **Data model:** `rooms/{code}` (topic, theme, locked, hostPid, createdAt, expiresAt +24h) + `participants/{pid}` (name, uid, photo, isHost, joinedAt, lastSeen — heartbeat 15s, stale 60s prune) + `signals/{id}` (from, to, type offer/answer/candidate, sdp ≤8000 chars, createdAt; TTL 120s, process karke delete). Participant id wahi `myPeerId` scheme hai (host `minsonia-<CODE>-host`), is liye tiles/seats/host detection waisi ki waisi.
+- **Host election:** room doc ka `hostPid` + transaction claim (sirf tab jab purana host gaya ho — doc na ho ya lastSeen 60s+ purana); race mein ek ko `taken` milta hai. Sab se pehle join karne wala (joinedAt sab se purana) 3s wait ke baad elect karta hai. Host badle to lock reset (naya host dobara lock kare).
+- **Probe + fallback (zaroori):** har create/join se pehle `fsProbe()` — `rooms/__probe__` read. `ok` → Firestore path; `denied` (purane rules) / `unavailable` / `no-sdk` → PeerJS fallback (uske apne 30s timeout + 3 retries). Probe 5s timeout, `ok`/`denied` session bhar cache. **⚠️ Naye rooms rules publish kiye baghair Firestore path NAHI chalega** — Console → Firestore → Rules → `firestore.rules` paste → Publish (Google 48h delay ~2 Dec 2026 tak hai, ya Ahsam apne phone se publish kare). Tab tak rooms Wi-Fi par PeerJS se chalenge.
+- **Composite index nahi chahiye:** signals query sirf `where('to','==',myPid)` (no orderBy); participants sirf `orderBy('joinedAt')`.
+- **Audit:** 10s par khoye hue offer/answer dobara bante hain (flaky net); connection `failed` ho to PC band + participant hatao.
+- **Tests (30 Nov 2026, headless Chromium + live Firebase):**
+  - Loopback suite 1 (`/tmp/minsonia-fstest/test.js`, in-memory Firestore stub, real RTCPeerConnection, 2 pages): **22/31 PASS**. Fail hone wale 9 checks sab data-channel/ICE par hain (welcome, RTC connected, data channel open, remote audio, chat, reaction, host-mute, joinCompleted, + F6 badge jo sequencing artifact hai — test2 mein pass hota hai).
+  - Loopback suite 2 (`test2.js`, ICE ki zaroorat nahi): **18/18 PASS** — probe, create, join, 2 participants sync, lock (room doc + badge), leave/prune, rejoin, **host migration (transaction claim)**, wrong-code error, 0 page errors.
+  - PeerJS-fallback regression (`regression-peerjs.js`): **14/14 PASS** — probe `no-sdk` aur `denied` dono par room PeerJS se khulta hai.
+  - Live fallback test (`/tmp/minsonia-fslive/test.js`, real SDK vs live project): **2/2 PASS** — probe `denied` (rules abhi purane hain → app PeerJS fallback legi jab tak rules publish na hon).
+  - **Control experiment (`control.js`): bare in-page RTCPeerConnection loopback (app code bilkul nahi) bhi fresh browser mein 15s tak `checking` par atka rehta hai — is VM ka sandbox WebRTC ICE hi nahi kar sakta (UDP checks). Is liye data-channel wale checks yahan kabhi pass nahi ho sakte; unka asli proof Ahsam ke phone par room banana hai.**
+  - **Live test se pakda gaya critical bug (fixed): probe doc ID `__probe__` Firestore ka reserved pattern hai (`invalid-argument`) — probe kabhi `ok` na deta, Firestore path kabhi activate na hota. Ab probe doc `probe-check` hai.**
+  - **Audit fix:** stuck data channel (`connecting`) par har 15s dobara offer bhejna band — warna Firestore quota jalti. Ab audit sirf tab retry karta hai jab koi channel hi na ho ya band ho.
+  - **Test-harness seekh:** puppeteer `page.click` fold se bahar (hidden ya `y<0`) button par `scrollIntoView` mein atak jata hai — in-room buttons par evaluate-click use karo; dobara join se pehle inputs saaf karo (warna code double ho jata hai); lock button sirf logged-in host ko dikhta hai (guest host ko nahi) — test mein fake logged-in user set karo.
+- **Honest limit:** VM par Firestore ke khilaf REAL WebRTC test nahi ho sakta (sandbox ICE block karta hai — control experiment se prove). **Asli proof Ahsam ke phone par room banana hai** (mobile data par — wahi net jahan PeerJS fail hota tha).
+- **Honest limit:** VM par Firestore ke khilaf REAL WebRTC test nahi ho sakta (headless Chromium gstatic tak nahi pahunchta — sandbox artifact). **Asli proof Ahsam ke phone par room banana hai** (mobile data par — wahi net jahan PeerJS fail hota tha).

@@ -110,6 +110,8 @@ var joinWatchdog = null;  // join ke baad host ka jawab na aaye to room se nikaa
 var lastRoomAction = null; // 'create' | 'join' — banner ke Retry button ke liye
 var MIC_TIMEOUT_MS = 15000; // mic permission ka jawab na aaye to itne mein haar maano
 var VOICE_PROBE_TIMEOUT_MS = 10000;
+var PEER_OPEN_TIMEOUT_MS = 30000; // FIX 30 Nov 2026: slow net (user ka 0.35 KB/s) par wss handshake 10s se zyada leta hai — server up tha, phir bhi room 10s timeout par fail hua
+var JOIN_WELCOME_TIMEOUT_MS = 20000; // host ka 'welcome' slow net par der se aa sakta hai
 
 /* ---------------- Room v2 — seats, themes, points ------------------------- */
 var SEAT_COUNT = 8;         // mesh voice 4-8 logon ke liye best hai
@@ -193,6 +195,10 @@ function resetActionButtons() {
 function showActionBanner(msg, kind, showRetry) {
   var banner = $('action-banner');
   if (!banner) { setLandingStatus(msg); return; }
+  /* FIX 30 Nov 2026: banner + status line mein ek hi message do baar dikhta
+     tha (user ke screenshot mein error do jagah nazar aaya). Banner hi ek
+     feedback channel hai — status line khaali kar do. */
+  setLandingStatus('');
   var text = $('action-banner-text');
   if (text) text.textContent = msg || '';
   banner.classList.remove('hidden', 'error', 'progress');
@@ -210,7 +216,6 @@ function hideActionBanner() {
 function roomActionFailed(kind, msg) {
   lastRoomAction = kind;
   resetActionButtons();
-  setLandingStatus(msg);
   showActionBanner(msg, 'error', true);
 }
 
@@ -570,10 +575,18 @@ function setupPeer(p, isHostPeer) {
          else became host first. The caller handles reconnecting. */
     } else if (err) {
       setRoomStatus('Connection masla: ' + (err.type || 'unknown'));
-      /* Room banate waqt error aaye to landing par bhi wajah dikhao — warna
-         user 10 second tak "Room ban raha hai…" dekhta rehta hai. */
-      if ($('screen-room') && $('screen-room').classList.contains('hidden')) {
-        setLandingStatus('Connection masla — internet check kar ke dobara try karo.');
+      /* Room banate/join karte waqt socket/server error aaye to foran fail
+         karo — 30s timeout ka wait mat karo. Transient drops
+         ('disconnected'/'socket-closed'/'webrtc') par timeout ko faisla
+         karne do, kyunke PeerJS khud reconnect karta hai. */
+      if ($('screen-room') && $('screen-room').classList.contains('hidden')
+          && err.type !== 'disconnected' && err.type !== 'socket-closed' && err.type !== 'webrtc') {
+        try { if (peer) { peer._msDead = true; peer.destroy(); } } catch (e) { /* ignore */ }
+        peer = null;
+        stopLocalStream();
+        joinCompleted = false;
+        roomActionFailed(lastRoomAction === 'join' ? 'join' : 'create',
+          'Voice server se connection nahi ho saka — internet check karo ya Wi-Fi try karo.');
       }
     }
   });
@@ -800,7 +813,7 @@ function tryClaimHost() {
       try { hp.destroy(); } catch (e) { /* ignore */ }
       setRoomStatus('Naya host nahi ban saka — internet check karo aur dobara try karo.');
     }
-  }, 10000);
+  }, PEER_OPEN_TIMEOUT_MS);
   hp.on('open', function () {
     if (hp._msDead) return;
     opened = true;
@@ -858,6 +871,13 @@ function getMic() {
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: false
   });
+}
+
+/* Mic stream band karo (room na ban sake to mic khula na rahe — pehle
+   timeout path par stream leak hota tha). */
+function stopLocalStream() {
+  try { if (localStream) localStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
+  localStream = null;
 }
 
 /* FIX 29 Nov 2026: getUserMedia ka koi timeout nahi hota — agar phone par
@@ -1038,7 +1058,6 @@ async function submitReport() {
 function peerJsReady() {
   if (typeof Peer !== 'undefined') return true;
   var msg = 'Voice system load nahi hua — page dobara kholo (internet slow ho sakta hai).';
-  setLandingStatus(msg);
   showActionBanner(msg, 'error', true);
   setButtonsDisabled(false);
   return false;
@@ -1058,22 +1077,20 @@ function createRoom() {
   roomTheme = selectedTheme; // host ne jo theme chuna, wahi room ka theme
   localStorage.setItem('minsonia-name', myName);
   setActionBusy('create', true);
-  setLandingStatus('Mic ki permission maang rahe hain…');
   showActionBanner('Mic ki permission maang rahe hain…', 'progress', false);
 
   getMicWithTimeout().then(function (stream) {
     localStream = stream;
     isHost = true;
     joinCompleted = true;
-    setLandingStatus('Room ban raha hai…');
     showActionBanner('Room ban raha hai…', 'progress', false);
     /* new Peer() sync throw bhi ho sakta hai (e.g. browser mein WebRTC hi
        nahi) — use yahin pakdo, warna ghalat "Mic nahi mila" message aata hai. */
     try {
       tryCreateHostPeer(0);
     } catch (e) {
-      try { if (localStream) localStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) { /* ignore */ }
-      localStream = null;
+      stopLocalStream();
+      joinCompleted = false;
       roomActionFailed('create', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
     }
   }).catch(function (err) {
@@ -1114,14 +1131,23 @@ function tryCreateHostPeer(attempt) {
       tryCreateHostPeer(attempt + 1);
     }
   });
+  /* Slow net: 10s par progress dikhao (user ko lage kaam ho raha hai),
+     30s par haar maano — 0.35 KB/s par handshake 10s se zyada leta hai. */
+  setTimeout(function () {
+    if (!opened && peer === p) {
+      showActionBanner('Abhi bhi connect ho rahe hain — net slow hai, thoda aur wait karo…', 'progress', false);
+    }
+  }, 10000);
   setTimeout(function () {
     if (!opened && peer === p) {
       p._msDead = true;
       try { p.destroy(); } catch (e) { /* ignore */ }
       peer = null;
-      roomActionFailed('create', 'Room nahi ban saka — internet slow hai ya voice server band hai. Dobara try karo.');
+      stopLocalStream();
+      joinCompleted = false;
+      roomActionFailed('create', 'Voice server se connect nahi ho saka — internet bahut slow hai ya voice server band hai. Wi-Fi par try karo ya Dobara Try Karo dabao.');
     }
-  }, 10000);
+  }, PEER_OPEN_TIMEOUT_MS);
 }
 
 function joinRoom() {
@@ -1144,7 +1170,6 @@ function joinRoom() {
   joinCompleted = false;
   localStorage.setItem('minsonia-name', myName);
   setActionBusy('join', true);
-  setLandingStatus('Room dhoond rahe hain…');
   showActionBanner('Room dhoond rahe hain…', 'progress', false);
 
   getMicWithTimeout().then(function (stream) {
@@ -1156,8 +1181,7 @@ function joinRoom() {
     try {
       p = new Peer(myPeerId);
     } catch (e) {
-      try { localStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) { /* ignore */ }
-      localStream = null;
+      stopLocalStream();
       roomActionFailed('join', 'Voice system nahi khul saka — Chrome update karo ya Chrome se kholo.');
       return;
     }
@@ -1182,16 +1206,23 @@ function joinRoom() {
         if (!joinCompleted && peer) {
           leaveRoom('Host se jawab nahi mila — room band ho gaya ho sakta hai. Code dobara check karo ya dobara try karo.');
         }
-      }, 10000);
+      }, JOIN_WELCOME_TIMEOUT_MS);
     });
+    /* Slow net: 10s par progress, 30s par haar — create jaisa hi. */
+    setTimeout(function () {
+      if (!opened && peer === p) {
+        showActionBanner('Abhi bhi connect ho rahe hain — net slow hai, thoda aur wait karo…', 'progress', false);
+      }
+    }, 10000);
     setTimeout(function () {
       if (!opened && peer === p) {
         p._msDead = true;
         try { p.destroy(); } catch (e) { /* ignore */ }
         peer = null;
-        roomActionFailed('join', 'Room se connect nahi ho saka — internet check kar ke dobara try karo.');
+        stopLocalStream();
+        roomActionFailed('join', 'Room se connect nahi ho saka — internet bahut slow hai ya voice server band hai. Wi-Fi par try karo ya Dobara Try Karo dabao.');
       }
-    }, 10000);
+    }, PEER_OPEN_TIMEOUT_MS);
   }).catch(function (err) {
     roomActionFailed('join', micErrorMessage(err));
   });

@@ -799,9 +799,14 @@ select {
   border-radius: 8px;
 }
 
-/* Room v2: seat ke andar host buttons chhote rakho — warna seat bahut lambi ho jati hai. */
-.tile .tile-actions { gap: 4px; margin-top: 6px; }
-.tile .tile-actions .btn.tiny { min-height: 26px; padding: 3px 6px; font-size: 11px; }
+/* Room v2: seat ke andar host buttons — tap karne par khulte hain (tile
+   par tap karo), taake grid compact rahe AUR button 38px touch target
+   bhi rahe. Pehle hamesha dikhte the 26px par — bahut chhote the. */
+.tile .tile-actions { display: none; gap: 6px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
+.tile.expanded .tile-actions { display: flex; }
+.tile .tile-actions .btn.tiny { min-height: 38px; padding: 6px 10px; font-size: 12px; }
+.tile { cursor: pointer; }
+.tile .tile-hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
 
 /* ---------- Report modal ---------- */
 .modal {
@@ -985,6 +990,102 @@ select {
 
 /* DM report button daayein kinare par. */
 #btn-dm-report { margin-left: auto; }
+
+/* ==========================================================================
+   30 Nov 2026 audit round — roles, fun features, profile, calls
+   ========================================================================== */
+
+/* Room head compact (lock button ab head-row mein hai — pehle ~106px
+   neeche tha, fold se bahar). */
+.room-head { padding: 14px 16px; }
+.room-head h2 { font-size: 19px; }
+#btn-lock { margin-left: auto; }
+
+/* Listeners (bina mic, sirf sunne wale) — seat grid ke neeche. */
+.listeners-block { margin-top: 14px; }
+.listeners-title { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+.listeners-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.listener-chip {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; padding: 6px 12px 6px 6px; font-size: 13px;
+}
+.listener-chip img, .listener-chip .av-letter {
+  width: 28px; height: 28px; border-radius: 50%; object-fit: cover;
+  display: flex; align-items: center; justify-content: center;
+  background: #3a2f1d; color: var(--gold); font-weight: 700; font-size: 13px;
+}
+.listener-chip .hand { color: var(--gold); }
+.listener-chip .btn.tiny { min-height: 32px; padding: 4px 10px; }
+.listener-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 10px 12px;
+  background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius);
+}
+
+/* Fun row (Sawaal / Gaana / Poll / Quiz / PK) — chat ke upar. */
+.fun-row { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px 0; }
+.composer {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; margin: 8px 10px 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.composer label { font-size: 12px; color: var(--muted); margin-bottom: -4px; }
+.composer select, .composer input { width: 100%; }
+
+/* Poll / quiz / PK cards — chat ke andar. */
+.game-card {
+  background: var(--surface); border: 1px solid var(--gold);
+  border-radius: var(--radius); padding: 12px; margin: 8px 0;
+}
+.game-card h4 { margin: 0 0 8px; font-size: 14px; }
+.game-card .opt-btn {
+  display: block; width: 100%; text-align: left;
+  min-height: 44px; padding: 8px 12px; margin: 6px 0;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; font-size: 14px; cursor: pointer;
+}
+.game-card .opt-btn:disabled { opacity: 0.85; cursor: default; }
+.game-card .opt-btn.voted { border-color: var(--gold); background: #2a2113; }
+.game-card .opt-btn .pct { float: right; color: var(--gold); font-weight: 700; }
+.game-card .game-meta { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.game-card .game-winner { font-size: 15px; font-weight: 700; color: var(--gold); margin-top: 8px; }
+
+/* Chat mein music link card. */
+.music-link {
+  display: block; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 12px; margin: 8px 0;
+  color: var(--text); text-decoration: none; word-break: break-all;
+}
+.music-link strong { color: var(--gold); }
+
+/* Mere Rooms (history + favourites) — sirf local, is browser mein. */
+.my-rooms-list { display: flex; flex-direction: column; gap: 8px; }
+.my-room-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 13px;
+}
+.my-room-row .mr-topic { font-weight: 700; }
+.my-room-row .mr-code { color: var(--muted); }
+.my-room-row .mr-time { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+/* Password row (show/hide) + forgot link + checkbox row. */
+.password-row { display: flex; gap: 8px; }
+.password-row input { flex: 1; min-width: 0; }
+.linklike { background: none; border: none; color: var(--gold); text-decoration: underline; padding: 4px 0; font-size: 13px; cursor: pointer; align-self: flex-start; }
+.check-row { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--muted); font-weight: 400; line-height: 1.4; }
+.check-row input { margin-top: 2px; width: 18px; height: 18px; flex: 0 0 auto; }
+
+/* Chat tab par activity dot (nayi DM aayi). */
+.count-badge.dot-badge { min-width: 10px; width: 10px; height: 10px; padding: 0; border-radius: 50%; font-size: 0; line-height: 0; }
+
+/* DM mein "Seen" nishan. */
+.dm-seen { color: var(--gold); font-weight: 700; }
+
+/* Call modal — ringtone ke waqt modal halka sa hilta hai (dhyaan khinche). */
+#call-modal:not(.hidden) .modal-card { animation: callpulse 1.2s ease-in-out infinite; }
+@keyframes callpulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.0); } 50% { box-shadow: 0 0 0 6px rgba(212, 175, 55, 0.25); } }
 
 /* Motion pasand na karne walon ke liye animation band. */
 @media (prefers-reduced-motion: reduce) {

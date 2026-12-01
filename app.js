@@ -159,6 +159,7 @@ var fsHeartbeat = null;
 var fsPruneTimer = null;
 var fsElectTimer = null;
 var fsMyPid = '';           // Firestore mein meri participant id (== myPeerId)
+var fsUseOldShape = false;  // purane rules (coHostPid/role/handRaised nahi jaante) — tab purani shape se likho, roles band
 var FS_HEARTBEAT_MS = 15000;
 var FS_STALE_MS = 60000;    // itne purana lastSeen = chala gaya
 var FS_SIGNAL_TTL_MS = 120000; // purane signal docs ignore karo
@@ -174,6 +175,66 @@ var myPhoto = '';           // meri profile photo (Google photoURL)
 var chatUnread = 0;
 var pointsTimer = null;
 var THEME_NAMES = { chai: 'Chai Shaam', raat: 'Raat', mehfil: 'Mehfil', garage: 'Garage' };
+
+/* ---------------- 30 Nov 2026 audit round — roles + fun features ---------- */
+/* SUGO roles (clean version): speaker = seat + mic; listener = sirf suno,
+   seat nahi, haath utha kar seat maang sakta hai. Co-host = host ka
+   madadgaar (mute/kick kar sakta hai, lock/theme nahi). */
+var myRole = 'speaker';     // 'speaker' | 'listener' — is room mein mera role
+var coHostPid = '';         // co-host ka peer id ('' = koi nahi)
+var currentPoll = null;     // { pollId, question, options, votes, endsAt }
+var currentQuiz = null;     // { qIndex, scores, answered }
+var currentPK = null;       // { pkId, a, b, votes, endsAt }
+var pollTimer = null, quizTimer = null, pkTimer = null;
+var myCallCode = '';        // outgoing call ka room code (leave par notify)
+var myCallPeerUid = '';     // outgoing call kis dost ko ki
+var pendingCallResolve = null, pendingCallReject = null;
+
+/* Icebreaker sawaal (SUGO ke Topic Bot ka clean version) — baat-cheet
+   shuru karne ke liye, koi stranger nahi, sirf dost. */
+var ICEBREAKERS = [
+  'Aaj subah nashtay mein kya khaya?',
+  'Agar aik din ke liye invisible ho jao to pehle kya karoge?',
+  'Chai ya coffee — aur kyun?',
+  'Apni zindagi ki sab se funny yaad batao.',
+  'Agar duniya ke kisi bhi jagah ja sakte to kahan jao ge?',
+  'Cricket mein apna favourite player kaun hai?',
+  'Bachpan ka favourite khana kya tha?',
+  'Agar aik superpower mil jaye to kaunsi loge?',
+  'Raat ko 2 baje bhook lage to kya khate ho?',
+  'Apna favourite gaana kaunsa hai — aik line gao!',
+  'Zindagi mein sab se bara adventure kya tha?',
+  'Agar aik crore mil jaye to pehle kya khareedoge?',
+  'Barish mein bheegna pasand hai ya nahi?',
+  'Apna favourite film ya drama kaunsa hai?',
+  'Subah jaldi uthna ya raat der tak jaagna?',
+  'Agar kisi mashhoor shakhs se mil sakte to kis se miloge?',
+  'Ghar ka khana ya bahar ka khana?',
+  'Apni sab se achhi aadat kya hai?',
+  'Konsi cheez tumhe foran hansa deti hai?',
+  'Agar tum aik din ke liye koi aur ban jao to kaun banoge?',
+  'Pahadon par jana pasand hai ya samandar kinare?',
+  'Tumhara lucky number kya hai aur kyun?',
+  'Bachpan mein bade hokar kya banna chahte the?',
+  'Ek lafz mein apna aaj ka mood batao.'
+];
+
+/* Quiz bank (host shuru karta hai — 10 sawaal, 15 second har sawaal). */
+var QUIZ_BANK = [
+  { q: 'Pakistan ka qaumi khel kaunsa hai?', options: ['Hockey', 'Cricket', 'Football', 'Squash'], answer: 0 },
+  { q: 'Duniya ka sab se bara samandar kaunsa hai?', options: ['Atlantic', 'Indian', 'Pacific', 'Arctic'], answer: 2 },
+  { q: 'Mohenjo-daro kis darya ke kinare hai?', options: ['Ravi', 'Indus', 'Chenab', 'Jhelum'], answer: 1 },
+  { q: 'Pakistan ka qaumi janwar kaunsa hai?', options: ['Sher', 'Markhor', 'Hiran', 'Bandar'], answer: 1 },
+  { q: 'Chaand par pehla kadam kis ne rakha?', options: ['Buzz Aldrin', 'Yuri Gagarin', 'Neil Armstrong', 'Michael Collins'], answer: 2 },
+  { q: 'Quran ki pehli surah kaunsi hai?', options: ['Al-Baqarah', 'Yasin', 'Al-Ikhlas', 'Al-Fatiha'], answer: 3 },
+  { q: 'Duniya ki sab se lambi deewar kahan hai?', options: ['India', 'China', 'Egypt', 'Rome'], answer: 1 },
+  { q: 'Pakistan ki qaumi zuban kaunsi hai?', options: ['Punjabi', 'Urdu', 'Sindhi', 'Pashto'], answer: 1 },
+  { q: 'Aik saal mein kitne din hote hain?', options: ['360', '365', '366', '300'], answer: 1 },
+  { q: 'Sab se tez zameeni janwar kaunsa hai?', options: ['Ghoda', 'Cheetah', 'Hiran', 'Sher'], answer: 1 }
+];
+
+function amCoHost() { return !!coHostPid && coHostPid === myPeerId; }
+function canModerate() { return isHost || amCoHost(); }
 
 /* ---------------- DOM helpers ---------------- */
 
@@ -379,7 +440,8 @@ function addTile(peerId, name, isMe, photo) {
     '<div class="pname">' + escapeHtml(name) + (isMe ? ' (Tum)' : '') + '</div>' +
     '<div class="pstate">' + (isMe ? (muted ? 'Mic band hai' : 'Bol rahe ho') : 'Connected') + '</div>' +
     '<div class="vol-wrap"><div class="vol"></div></div>' +
-    '<div class="seat-num"></div>';
+    '<div class="seat-num"></div>' +
+    (isMe ? '' : '<div class="tile-hint">Tap karo — options</div>');
   $('participants').appendChild(tile);
   tiles[peerId] = tile;
   refreshTileActions(tile, peerId);
@@ -387,13 +449,27 @@ function addTile(peerId, name, isMe, photo) {
 }
 
 /* Tile ke action buttons — Report har kisi ko (host ho ya na ho) milta hai,
-   Mute/Kick sirf host ko. Report sirf host tak mehdood rakhna ghalat tha:
-   tang karne wale ko har banda report kar sake. */
+   Mute/Kick host + co-host ko. Co-host sirf host bana sakta hai. Block
+   sirf logged-in user ko (guest ka uid nahi hota). Buttons tile par tap
+   karne par khulte hain (tile-actions CSS mein hidden hain jab tak tile
+   .expanded na ho) — taaki grid compact rahe aur button 38px bhi rahein. */
 function tileActionsHtml(peerId) {
+  var p = participants[peerId] || {};
   var html = '<div class="tile-actions">';
-  if (isHost) {
+  if (canModerate()) {
     html += '<button class="btn tiny" data-host-act="mute" data-peer="' + escapeHtml(peerId) + '">Mute</button>' +
       '<button class="btn tiny ghost" data-host-act="kick" data-peer="' + escapeHtml(peerId) + '">Nikaalo</button>';
+  }
+  if (isHost) {
+    if (peerId === coHostPid) {
+      html += '<button class="btn tiny ghost" data-host-act="uncohost" data-peer="' + escapeHtml(peerId) + '">Co-host Hatao</button>';
+    } else {
+      html += '<button class="btn tiny ghost" data-host-act="cohost" data-peer="' + escapeHtml(peerId) + '">Co-host Banao</button>';
+    }
+  }
+  var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
+  if (fb && fb.user && p.uid) {
+    html += '<button class="btn tiny danger" data-host-act="block" data-peer="' + escapeHtml(peerId) + '">Block</button>';
   }
   html += '<button class="btn tiny danger" data-host-act="report" data-peer="' + escapeHtml(peerId) + '">Report</button></div>';
   return html;
@@ -421,7 +497,18 @@ function refreshHostButtons() {
   /* Theme sirf host badal sakta hai. */
   var themeRow = $('room-theme-row');
   if (themeRow) themeRow.classList.toggle('hidden', !isHost);
+  /* Co-host badge. */
+  var cb = $('cohost-badge');
+  if (cb) cb.classList.toggle('hidden', !amCoHost());
+  /* Poll/Quiz/PK sirf host shuru karta hai. */
+  document.querySelectorAll('.host-only').forEach(function (b) {
+    b.classList.toggle('hidden', !isHost);
+  });
+  /* Listener bar — sirf listener ko dikhe. */
+  var lb = $('listener-bar');
+  if (lb) lb.classList.toggle('hidden', myRole !== 'listener');
   updateLockBadge();
+  renderListeners();
 }
 
 function updateLockBadge() {
@@ -446,7 +533,12 @@ function reassignSeats() {
   joinOrder = joinOrder.filter(function (id) { return participants[id]; });
   var hostId = currentHostId || '';
   var seq = [];
-  joinOrder.forEach(function (id) { if (id === hostId) seq.unshift(id); else seq.push(id); });
+  joinOrder.forEach(function (id) {
+    /* Listeners ko seat nahi milti — woh sirf sunte hain, grid ke neeche
+       "Sunne wale" mein dikhte hain (SUGO ka listener/speaker farq). */
+    if (participants[id] && participants[id].role === 'listener') return;
+    if (id === hostId) seq.unshift(id); else seq.push(id);
+  });
   seatOf = {};
   seq.forEach(function (id, i) { seatOf[id] = Math.min(i + 1, SEAT_COUNT); });
   renderSeats();
@@ -497,19 +589,52 @@ function renderRoomAvatars() {
 function updateRoomCount() {
   var el = $('room-count');
   if (!el) return;
-  var n = Object.keys(participants).length;
+  /* Count = speakers (seats) — listeners alag dikhte hain. */
+  var n = Object.keys(participants).filter(function (id) { return participants[id].role !== 'listener'; }).length;
   el.textContent = n + ' / ' + SEAT_COUNT;
   /* Akele ho to agla step saaf dikhao (SUGO rule: hamesha ek clear next
      action) — warna khaali room mein user sochta rehta hai "ab kya karun?" */
+  var total = Object.keys(participants).length;
   var hint = $('room-empty-hint');
-  if (hint) hint.classList.toggle('hidden', n !== 1);
+  if (hint) hint.classList.toggle('hidden', total !== 1);
   renderRoomAvatars();
+  renderListeners();
 }
 
-function addParticipant(peerId, name, uid, photo) {
+/* Listeners row — bina mic ke sunne wale. Host/co-host yahin se "Seat do"
+   dabakar listener ko speaker bana sakta hai. */
+function renderListeners() {
+  var block = $('listeners-block');
+  var row = $('listeners-row');
+  if (!block || !row) return;
+  var ids = Object.keys(participants).filter(function (id) { return participants[id].role === 'listener'; });
+  block.classList.toggle('hidden', ids.length === 0);
+  var cnt = $('listeners-count');
+  if (cnt) cnt.textContent = ids.length;
+  row.innerHTML = ids.map(function (id) {
+    var p = participants[id];
+    var av = p.photo
+      ? '<img src="' + escapeHtml(p.photo) + '" alt="" onerror="this.remove()">'
+      : '<span class="av-letter">' + escapeHtml(avatarLetter(p.name)) + '</span>';
+    var hand = p.handRaised ? '<span class="hand" title="Bolna chahta hai">🙋</span>' : '';
+    var acts = '';
+    if (canModerate()) {
+      acts += '<button class="btn tiny" data-grant-seat="' + escapeHtml(id) + '">Seat do</button>' +
+        '<button class="btn tiny ghost" data-host-act="kick" data-peer="' + escapeHtml(id) + '">Nikaalo</button>';
+    }
+    return '<span class="listener-chip">' + av + '<span>' + escapeHtml(p.name) + '</span>' + hand + acts + '</span>';
+  }).join('');
+}
+
+function addParticipant(peerId, name, uid, photo, role, handRaised) {
   var isNew = !participants[peerId];
-  participants[peerId] = { id: peerId, name: name, uid: uid || '', photo: photo || '' };
+  participants[peerId] = { id: peerId, name: name, uid: uid || '', photo: photo || '', role: role || 'speaker', handRaised: !!handRaised };
   if (isNew) joinOrder.push(peerId);
+  if (participants[peerId].role === 'listener') {
+    renderListeners();
+    updateRoomCount();
+    return;
+  }
   addTile(peerId, name, peerId === myPeerId, photo);
   reassignSeats();
 }
@@ -602,6 +727,20 @@ function addRoomSystemMessages() {
   box.appendChild(sys);
 }
 
+/* Music link card — YouTube link chat mein khubsurat card ki shakal mein. */
+function addMusicMessage(name, url) {
+  var box = $('chat-messages');
+  if (!box) return;
+  var a = document.createElement('a');
+  a.className = 'music-link';
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.innerHTML = '🎵 <strong>' + escapeHtml(name) + '</strong> ne gaana share kiya — sunne ke liye tap karo:<br>' + escapeHtml(url);
+  box.appendChild(a);
+  box.scrollTop = box.scrollHeight;
+}
+
 /* ---------------- PeerJS wiring ---------------- */
 
 /* Wire one Peer object (main peer, or the extra host peer after migration). */
@@ -673,6 +812,7 @@ function handleHello(conn, msg) {
   var name = (msg && msg.name) || 'Mehman';
   var uid = (msg && msg.uid) || '';
   var photo = (msg && msg.photo) || '';
+  var role = (msg && msg.role === 'listener') ? 'listener' : 'speaker';
   var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
   if (roomLocked) {
     var allowed = !!uid && fb && fb.isFriend && fb.isFriend(uid)
@@ -685,9 +825,9 @@ function handleHello(conn, msg) {
     try { conn.send({ type: 'join-denied', reason: 'blocked' }); } catch (e) { /* ignore */ }
     return;
   }
-  addParticipant(conn.peer, name, uid, photo);
-  try { conn.send({ type: 'welcome', peers: Object.values(participants), topic: topic, locked: roomLocked, theme: roomTheme }); } catch (e) { /* ignore */ }
-  broadcast({ type: 'peer-joined', peer: { id: conn.peer, name: name, uid: uid, photo: photo } });
+  addParticipant(conn.peer, name, uid, photo, role, false);
+  try { conn.send({ type: 'welcome', peers: Object.values(participants), topic: topic, locked: roomLocked, theme: roomTheme, coHostPid: coHostPid }); } catch (e) { /* ignore */ }
+  broadcast({ type: 'peer-joined', peer: { id: conn.peer, name: name, uid: uid, photo: photo, role: role } });
 }
 
 function wireDataConnection(conn, isHostPeer) {
@@ -723,6 +863,22 @@ function onPeerLeft(peerId) {
 function handleMessage(fromId, msg) {
   if (!msg || typeof msg.type !== 'string') return;
 
+  /* 30 Nov 2026 audit (security): control messages sirf un se maano jin ko
+     haq hai — warna room ka koi bhi banda doosre ka mic band kar de, kick
+     kar de ya lock badal de. fromId transport se aata hai (PeerJS conn.peer
+     / data-channel owner), message ke andar se nahi — is liye is par
+     bharosa kiya ja sakta hai. Host-only: lock/theme/co-host/welcome/
+     peer-joined/left. Host + co-host: mute/kick/grant-seat. 'new-host' is
+     se mustasna hai: naya host tabhi broadcast karta hai jab purana host
+     mar chuka ho (currentHostId tab purana/dead hota hai); Firestore mode
+     mein room doc hi host ki asal source hai, is liye wahan new-host
+     ignore karo. */
+  var HOST_ONLY = ['room-lock', 'room-theme', 'welcome', 'peer-joined', 'peer-left', 'co-host'];
+  var MOD_ONLY = ['host-mute', 'kick', 'grant-seat'];
+  if (HOST_ONLY.indexOf(msg.type) !== -1 && fromId !== currentHostId) return;
+  if (MOD_ONLY.indexOf(msg.type) !== -1 && fromId !== currentHostId && fromId !== coHostPid) return;
+  if (msg.type === 'new-host' && signalMode === 'firestore') return;
+
   if (msg.type === 'welcome') {
     /* I joined: host sent the full participant list. Connect to each. */
     joinCompleted = true;
@@ -736,20 +892,22 @@ function handleMessage(fromId, msg) {
       roomTheme = msg.theme;
       applyRoomTheme();
     }
+    if (typeof msg.coHostPid === 'string') coHostPid = msg.coHostPid;
     roomLocked = !!msg.locked;
     updateLockBadge();
     (msg.peers || []).forEach(function (p) {
       if (p.id === myPeerId) return;
-      addParticipant(p.id, p.name, p.uid, p.photo);
+      addParticipant(p.id, p.name, p.uid, p.photo, p.role || 'speaker', !!p.handRaised);
       maybeConnectTo(p.id);
     });
+    refreshHostButtons();
     setRoomStatus('Room mein aa gaye — ' + Object.keys(participants).length + ' log hain.');
   } else if (msg.type === 'bye') {
     removeParticipant(fromId);
   } else if (msg.type === 'reaction') {
     showReaction(msg.name || 'Kisi ne', msg.emoji || '👏');
   } else if (msg.type === 'peer-joined') {
-    addParticipant(msg.peer.id, msg.peer.name, msg.peer.uid, msg.peer.photo);
+    addParticipant(msg.peer.id, msg.peer.name, msg.peer.uid, msg.peer.photo, msg.peer.role || 'speaker', false);
     maybeConnectTo(msg.peer.id);
     setRoomStatus(msg.peer.name + ' room mein aa gaya — ' + Object.keys(participants).length + ' log hain.');
   } else if (msg.type === 'room-theme') {
@@ -759,6 +917,48 @@ function handleMessage(fromId, msg) {
     setRoomStatus(Object.keys(participants).length + ' log room mein hain.');
   } else if (msg.type === 'chat') {
     addChatMessage(msg.name, msg.text);
+  } else if (msg.type === 'music') {
+    addMusicMessage(msg.name || 'Kisi ne', msg.text || '');
+  } else if (msg.type === 'co-host') {
+    coHostPid = (typeof msg.pid === 'string') ? msg.pid : '';
+    refreshHostButtons();
+    var cp = participants[coHostPid];
+    setRoomStatus(coHostPid
+      ? (cp ? cp.name : 'Kisi ko') + ' ab co-host hai — mute/kick kar sakta hai.'
+      : 'Co-host hata diya gaya.');
+  } else if (msg.type === 'peer-role') {
+    /* PeerJS mode: koi listener speaker ban gaya (host ne seat di).
+       Subject hamesha bhejne wala (fromId) — message ke andar ka peerId
+       koi bhi likh sakta hai, is par bharosa nahi. */
+    if (participants[fromId]) {
+      participants[fromId].role = (msg.role === 'listener') ? 'listener' : 'speaker';
+      participants[fromId].handRaised = !!msg.handRaised;
+      reassignSeats();
+      refreshHostButtons();
+    }
+  } else if (msg.type === 'grant-seat') {
+    /* PeerJS mode: host ne mujhe seat di — mic chalu karo. */
+    if (msg.peerId === myPeerId && myRole === 'listener') becomeSpeaker();
+  } else if (msg.type === 'poll') {
+    receivePoll(msg);
+  } else if (msg.type === 'poll-vote') {
+    applyPollVote(msg.pollId, fromId, msg.option);
+  } else if (msg.type === 'poll-end') {
+    finalizePoll(msg.pollId);
+  } else if (msg.type === 'quiz-q') {
+    receiveQuizQuestion(msg.qIndex, msg.q, msg.options);
+  } else if (msg.type === 'quiz-a') {
+    applyQuizAnswer(msg.qIndex, fromId, !!msg.correct);
+  } else if (msg.type === 'quiz-end') {
+    renderQuizScoreboard(msg.scores || {});
+    currentQuiz = null;
+    if (quizTimer) { clearTimeout(quizTimer); quizTimer = null; }
+  } else if (msg.type === 'pk') {
+    receivePK(msg);
+  } else if (msg.type === 'pk-vote') {
+    applyPKVote(msg.pkId, fromId, msg.side);
+  } else if (msg.type === 'pk-end') {
+    finalizePK(msg.pkId, msg.winnerPid);
   } else if (msg.type === 'new-host') {
     currentHostId = msg.hostId;
     reassignSeats();
@@ -847,6 +1047,522 @@ function broadcast(msg) {
   });
 }
 
+/* ---------------- Roles: listener / speaker / co-host -------------------- */
+
+/* Listener (sirf sun raha) haath uthaye — host/co-host ko pata chale. */
+function raiseHand() {
+  if (myRole !== 'listener') return;
+  if (signalMode === 'firestore') {
+    var api = fsApi();
+    if (api && roomCode && fsMyPid) {
+      api.updateDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), { handRaised: true }).catch(function () {
+        /* Purane rules — haath wapas neeche karo, warna UI jhooth bolega. */
+        if (participants[myPeerId]) participants[myPeerId].handRaised = false;
+        renderListeners();
+        setRoomStatus('Haath nahi uth saka — Firestore rules purane hain, dobara publish karo.');
+      });
+    }
+  } else {
+    broadcast({ type: 'peer-role', peerId: myPeerId, role: 'listener', handRaised: true });
+  }
+  if (participants[myPeerId]) participants[myPeerId].handRaised = true;
+  renderListeners();
+  setRoomStatus('Haath utha diya — host seat dega to mic chalu hoga.');
+}
+
+/* Host/co-host listener ko seat de — speaker bano. */
+function grantSeat(peerId) {
+  if (!canModerate() || peerId === myPeerId) return;
+  var p = participants[peerId];
+  if (!p || p.role !== 'listener') return;
+  var speakers = Object.keys(participants).filter(function (id) { return participants[id].role !== 'listener'; }).length;
+  if (speakers >= SEAT_COUNT) {
+    setRoomStatus('Seats full hain (' + SEAT_COUNT + '/' + SEAT_COUNT + ') — pehle kisi ko seat se hatana hoga.');
+    return;
+  }
+  if (signalMode === 'firestore') {
+    var api = fsApi();
+    if (api && roomCode) {
+      /* Firestore mode: listener ko seat sirf doc update se milti hai —
+         kamyab ho to participants listener sab ko (listener ko bhi) seat
+         de dega. Optimistic local update NAHI — write fail ho (purane
+         rules) to UI jhooth bolega ke seat mil gayi. */
+      api.updateDoc(api.doc(api.db, 'rooms', roomCode, 'participants', peerId), { role: 'speaker', handRaised: false }).catch(function () {
+        setRoomStatus('Seat nahi di ja saki — Firestore rules purane hain, dobara publish karo.');
+      });
+      return;
+    }
+  }
+  broadcast({ type: 'grant-seat', peerId: peerId });
+  p.role = 'speaker';
+  p.handRaised = false;
+  reassignSeats();
+  refreshHostButtons();
+  setRoomStatus(p.name + ' ko seat de di — ab bol sakta hai.');
+}
+
+/* Listener se speaker bano (host ne seat di). Mic chalu karo + audio
+   track maujooda connections par add karo (renegotiation). */
+function becomeSpeaker() {
+  if (myRole === 'speaker') return;
+  getMicWithTimeout().then(function (stream) {
+    localStream = stream;
+    myRole = 'speaker';
+    if (participants[myPeerId]) { participants[myPeerId].role = 'speaker'; participants[myPeerId].handRaised = false; }
+    var myTile = tiles[myPeerId];
+    if (!myTile) addTile(myPeerId, myName, true, myPhoto);
+    if (myTile) attachAnalyser(myPeerId, localStream, myTile);
+    reassignSeats();
+    refreshHostButtons();
+    if (signalMode === 'firestore') {
+      var api = fsApi();
+      if (api && roomCode && fsMyPid) {
+        api.updateDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), { role: 'speaker', handRaised: false }).catch(function () { /* ignore */ });
+      }
+      Object.keys(rtcPeers).forEach(function (pid) { fsRenegotiate(pid); });
+    } else {
+      broadcast({ type: 'peer-role', peerId: myPeerId, role: 'speaker' });
+      Object.keys(participants).forEach(function (pid) { if (pid !== myPeerId) callPeer(pid); });
+    }
+    setRoomStatus('Seat mil gayi — mic chalu hai, bol sakte ho.');
+  }).catch(function (err) {
+    setRoomStatus(micErrorMessage(err) + ' — dobara Haath Uthao dabao.');
+  });
+}
+
+/* Audio track baad mein add hui (listener → speaker) to dobara offer bhejo. */
+function fsRenegotiate(pid) {
+  var pc = rtcPeers[pid];
+  if (!pc || !localStream) return;
+  var hasAudio = false;
+  try { hasAudio = pc.getSenders().some(function (s) { return s.track && s.track.kind === 'audio'; }); } catch (e) { /* ignore */ }
+  if (!hasAudio) {
+    try { localStream.getAudioTracks().forEach(function (t) { pc.addTrack(t, localStream); }); } catch (e) { /* ignore */ }
+  }
+  if (pc.signalingState === 'stable') {
+    pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).then(function () {
+      fsSendSignal(pid, 'offer', pc.localDescription);
+    }).catch(function () { /* ignore */ });
+  }
+}
+
+/* Co-host banao/hatao — sirf host. Co-host mute/kick kar sakta hai. */
+function setCoHost(peerId) {
+  if (!isHost) return;
+  var p = participants[peerId];
+  if (signalMode === 'firestore') {
+    var api = fsApi();
+    if (api && roomCode) {
+      /* Pehle room doc — kamyab ho to listener sab ko bata dega; na ho
+         (purane rules) to local state wapas lo, warna UI jhooth bolega. */
+      api.updateDoc(api.doc(api.db, 'rooms', roomCode), { coHostPid: peerId || '' }).then(function () {
+        coHostPid = peerId || '';
+        refreshHostButtons();
+        setRoomStatus(coHostPid ? (p ? p.name : 'Kisi ko') + ' co-host bana diya.' : 'Co-host hata diya.');
+      }).catch(function () {
+        setRoomStatus('Co-host nahi ban saka — Firestore rules purane hain, dobara publish karo.');
+      });
+      return;
+    }
+  }
+  coHostPid = peerId || '';
+  broadcast({ type: 'co-host', pid: coHostPid });
+  refreshHostButtons();
+  setRoomStatus(coHostPid ? (p ? p.name : 'Kisi ko') + ' co-host bana diya.' : 'Co-host hata diya.');
+}
+
+/* Room se kisi ko block karo (logged-in user, uid wala participant). */
+function blockPeer(peerId) {
+  var p = participants[peerId] || {};
+  var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
+  if (!fb || !fb.user || !fb.blockUser) {
+    setRoomStatus('Block karne ke liye pehle login karo (Dost tab se).');
+    return;
+  }
+  if (!p.uid) {
+    setRoomStatus('Guest ko block nahi kar sakte — host se Nikaalo keh do.');
+    return;
+  }
+  if (!window.confirm((p.name || 'User') + ' ko block karna hai? Woh tumhe message ya room mein nahi dekh sakega.')) return;
+  fb.blockUser(p.uid, '', p.name).then(function () {
+    setRoomStatus((p.name || 'User') + ' block ho gaya.');
+  }).catch(function () {
+    setRoomStatus('Block nahi ho saka — dobara try karo.');
+  });
+}
+
+/* ---------------- Fun features: icebreaker / music / poll / quiz / PK ----- */
+
+function sendIcebreaker() {
+  if (!roomJoined()) return;
+  var q = ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)];
+  addChatMessage('💡 Sawaal', q, true);
+  broadcast({ type: 'chat', name: '💡 Sawaal', text: q });
+}
+
+function sendMusicLink() {
+  if (!roomJoined()) return;
+  var url = window.prompt('YouTube gaane ka link paste karo — sab ek saath sunenge:');
+  if (!url) return;
+  url = url.trim();
+  if (!/^(https?:\/\/)?(www\.)?(youtube\.com\/watch\?|youtu\.be\/)/i.test(url)) {
+    setRoomStatus('Sahi YouTube link paste karo — jaise youtube.com/watch?v=…');
+    return;
+  }
+  if (url.indexOf('http') !== 0) url = 'https://' + url;
+  addMusicMessage(myName + ' (Tum)', url);
+  broadcast({ type: 'music', name: myName, text: url });
+}
+
+/* ---- Poll (host banata hai, sab vote karte hain, 60 second) ---- */
+function startPoll() {
+  if (!isHost) return;
+  var q = ($('poll-q').value || '').trim();
+  var opts = ($('poll-opts').value || '').split(',').map(function (s) { return s.trim(); }).filter(function (s) { return !!s; });
+  if (!q || opts.length < 2) {
+    setRoomStatus('Poll ke liye sawaal + kam se kam 2 options likho (comma se alag).');
+    return;
+  }
+  if (opts.length > 4) opts = opts.slice(0, 4);
+  var poll = { pollId: 'poll-' + Date.now(), question: q, options: opts, by: myName, endsAt: Date.now() + 60000 };
+  broadcast({ type: 'poll', pollId: poll.pollId, question: poll.question, options: poll.options, by: poll.by, endsAt: poll.endsAt });
+  receivePoll(poll);
+  var comp = $('poll-composer');
+  if (comp) comp.classList.add('hidden');
+  $('poll-q').value = '';
+  $('poll-opts').value = '';
+}
+
+function receivePoll(p) {
+  if (!p || !p.pollId || !Array.isArray(p.options) || p.options.length < 2) return;
+  currentPoll = { pollId: p.pollId, question: p.question, options: p.options.slice(0, 4), by: p.by || 'Host', votes: {}, ended: false };
+  renderPollCard();
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(function () { endPoll(p.pollId); }, Math.max(5000, (p.endsAt || Date.now() + 60000) - Date.now()));
+}
+
+function pollCounts() {
+  var counts = currentPoll.options.map(function () { return 0; });
+  Object.keys(currentPoll.votes).forEach(function (pid) {
+    var i = currentPoll.votes[pid];
+    if (typeof i === 'number' && counts[i] !== undefined) counts[i]++;
+  });
+  return counts;
+}
+
+function renderPollCard() {
+  if (!currentPoll) return;
+  var box = $('chat-messages');
+  if (!box) return;
+  var id = 'game-' + currentPoll.pollId;
+  var card = document.getElementById(id);
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'game-card';
+    card.id = id;
+    box.appendChild(card);
+  }
+  var counts = pollCounts();
+  var total = counts.reduce(function (a, b) { return a + b; }, 0);
+  var myVote = currentPoll.votes[myPeerId];
+  var html = '<h4>📊 Poll — ' + escapeHtml(currentPoll.question) + '</h4>';
+  currentPoll.options.forEach(function (opt, i) {
+    var pct = total ? Math.round(counts[i] / total * 100) : 0;
+    html += '<button class="opt-btn' + (myVote === i ? ' voted' : '') + '" data-poll-opt="' + i + '"' + (currentPoll.ended || myVote !== undefined ? ' disabled' : '') + '>' +
+      escapeHtml(opt) + ' <span class="pct">' + counts[i] + ' vote (' + pct + '%)</span></button>';
+  });
+  html += '<div class="game-meta">Poll by ' + escapeHtml(currentPoll.by) + ' • ' + total + ' vote' + (currentPoll.ended ? ' • Khatam' : '') + '</div>';
+  if (currentPoll.ended) {
+    var best = 0;
+    counts.forEach(function (c, i) { if (c > counts[best]) best = i; });
+    if (total > 0) html += '<div class="game-winner">🏆 ' + escapeHtml(currentPoll.options[best]) + ' jeet gaya!</div>';
+  }
+  card.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function votePoll(idx) {
+  if (!currentPoll || currentPoll.ended) return;
+  broadcast({ type: 'poll-vote', pollId: currentPoll.pollId, peerId: myPeerId, option: idx });
+  applyPollVote(currentPoll.pollId, myPeerId, idx);
+}
+
+function applyPollVote(pollId, pid, idx) {
+  if (!currentPoll || currentPoll.pollId !== pollId) return;
+  if (typeof idx !== 'number' || idx < 0 || idx >= currentPoll.options.length) return;
+  currentPoll.votes[pid] = idx; // aik banda aik vote (aakhri vote count hota hai)
+  renderPollCard();
+}
+
+function endPoll(pollId) {
+  if (!currentPoll || currentPoll.pollId !== pollId) return;
+  if (isHost) broadcast({ type: 'poll-end', pollId: pollId });
+  finalizePoll(pollId);
+}
+
+function finalizePoll(pollId) {
+  if (!currentPoll || currentPoll.pollId !== pollId) return;
+  currentPoll.ended = true;
+  renderPollCard();
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+}
+
+/* ---- Quiz (host shuru karta hai — 10 sawaal, 15 second har sawaal) ---- */
+function startQuiz() {
+  if (!isHost) return;
+  currentQuiz = { qIndex: 0, scores: {}, answered: {} };
+  sendQuizQuestion(0);
+}
+
+function sendQuizQuestion(i) {
+  var qb = QUIZ_BANK[i];
+  if (!qb) { endQuiz(); return; }
+  broadcast({ type: 'quiz-q', qIndex: i, q: qb.q, options: qb.options });
+  receiveQuizQuestion(i, qb.q, qb.options);
+  if (quizTimer) clearTimeout(quizTimer);
+  quizTimer = setTimeout(function () { nextQuizQuestion(); }, 15000);
+}
+
+function nextQuizQuestion() {
+  if (!currentQuiz) return;
+  if (currentQuiz.qIndex + 1 >= QUIZ_BANK.length) { endQuiz(); return; }
+  if (isHost) {
+    currentQuiz.qIndex++;
+    sendQuizQuestion(currentQuiz.qIndex);
+  }
+}
+
+function receiveQuizQuestion(i, q, options) {
+  if (!currentQuiz) currentQuiz = { qIndex: i, scores: {}, answered: {} };
+  currentQuiz.qIndex = i;
+  currentQuiz.answered = {};
+  var box = $('chat-messages');
+  if (!box) return;
+  var card = document.getElementById('game-quiz');
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'game-card';
+    card.id = 'game-quiz';
+    box.appendChild(card);
+  }
+  var html = '<h4>🎯 Quiz — Sawaal ' + (i + 1) + '/' + QUIZ_BANK.length + '</h4><p>' + escapeHtml(q) + '</p>';
+  (options || []).forEach(function (opt, idx) {
+    html += '<button class="opt-btn" data-quiz-opt="' + idx + '">' + escapeHtml(opt) + '</button>';
+  });
+  html += '<div class="game-meta">15 second — sahi jawab par 1 point.</div>';
+  card.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function answerQuiz(idx) {
+  if (!currentQuiz) return;
+  var qb = QUIZ_BANK[currentQuiz.qIndex];
+  if (!qb) return;
+  var correct = qb.answer === idx;
+  broadcast({ type: 'quiz-a', qIndex: currentQuiz.qIndex, peerId: myPeerId, correct: correct });
+  applyQuizAnswer(currentQuiz.qIndex, myPeerId, correct);
+  /* Sahi jawab dikhao (sab ke paas bank hai) — seekhna bhi, khelna bhi. */
+  var card = document.getElementById('game-quiz');
+  if (card) {
+    card.querySelectorAll('.opt-btn').forEach(function (b) {
+      b.disabled = true;
+      var i = parseInt(b.getAttribute('data-quiz-opt'), 10);
+      if (i === qb.answer) { b.classList.add('voted'); b.textContent = '✅ ' + b.textContent; }
+      else if (i === idx) { b.textContent = '❌ ' + b.textContent; }
+    });
+    var meta = card.querySelector('.game-meta');
+    if (meta) meta.textContent = correct ? 'Sahi jawab! +1 point.' : 'Ghalat — sahi jawab oopar ✅ hai.';
+  }
+}
+
+function applyQuizAnswer(qIndex, pid, correct) {
+  if (!currentQuiz || currentQuiz.qIndex !== qIndex) return;
+  if (correct) currentQuiz.scores[pid] = (currentQuiz.scores[pid] || 0) + 1;
+}
+
+function endQuiz() {
+  if (!currentQuiz) return;
+  if (isHost) broadcast({ type: 'quiz-end', scores: currentQuiz.scores });
+  renderQuizScoreboard(currentQuiz.scores);
+  currentQuiz = null;
+  if (quizTimer) { clearTimeout(quizTimer); quizTimer = null; }
+}
+
+function renderQuizScoreboard(scores) {
+  var box = $('chat-messages');
+  if (!box) return;
+  var card = document.getElementById('game-quiz');
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'game-card';
+    card.id = 'game-quiz';
+    box.appendChild(card);
+  }
+  var rows = Object.keys(scores || {}).map(function (pid) {
+    return { name: (participants[pid] && participants[pid].name) || (pid === myPeerId ? myName : 'Dost'), score: scores[pid] };
+  }).sort(function (a, b) { return b.score - a.score; });
+  var html = '<h4>🎯 Quiz Khatam — Scoreboard</h4>';
+  if (!rows.length) html += '<div class="game-meta">Kisi ne sahi jawab nahi diya!</div>';
+  rows.forEach(function (r, i) {
+    html += '<div>' + (i === 0 ? '🏆 ' : (i + 1) + '. ') + escapeHtml(r.name) + ' — ' + r.score + ' point</div>';
+  });
+  card.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---- Fun PK (sirf mazak — koi paise, koi coins nahi). Host 2 dost chunta
+   hai, room 60 second vote karta hai, winner ko +10 Dosti Points (free). ---- */
+function startPK() {
+  if (!isHost) return;
+  var a = ($('pk-a').value || '');
+  var b = ($('pk-b').value || '');
+  if (!a || !b || a === b) {
+    setRoomStatus('PK ke liye 2 alag dost chuno.');
+    return;
+  }
+  var pk = {
+    pkId: 'pk-' + Date.now(),
+    a: { pid: a, name: (participants[a] || {}).name || 'Dost' },
+    b: { pid: b, name: (participants[b] || {}).name || 'Dost' },
+    endsAt: Date.now() + 60000
+  };
+  broadcast({ type: 'pk', pkId: pk.pkId, a: pk.a, b: pk.b, endsAt: pk.endsAt });
+  receivePK(pk);
+  var comp = $('pk-composer');
+  if (comp) comp.classList.add('hidden');
+}
+
+function receivePK(pk) {
+  if (!pk || !pk.pkId || !pk.a || !pk.b) return;
+  currentPK = { pkId: pk.pkId, a: pk.a, b: pk.b, votes: {}, ended: false };
+  renderPKCard();
+  if (pkTimer) clearTimeout(pkTimer);
+  pkTimer = setTimeout(function () { endPK(pk.pkId); }, Math.max(5000, (pk.endsAt || Date.now() + 60000) - Date.now()));
+}
+
+function pkCounts() {
+  var c = { a: 0, b: 0 };
+  Object.keys(currentPK.votes).forEach(function (pid) {
+    if (currentPK.votes[pid] === 'a') c.a++;
+    else if (currentPK.votes[pid] === 'b') c.b++;
+  });
+  return c;
+}
+
+function renderPKCard() {
+  if (!currentPK) return;
+  var box = $('chat-messages');
+  if (!box) return;
+  var id = 'game-' + currentPK.pkId;
+  var card = document.getElementById(id);
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'game-card';
+    card.id = id;
+    box.appendChild(card);
+  }
+  var c = pkCounts();
+  var myVote = currentPK.votes[myPeerId];
+  var html = '<h4>⚔️ Fun PK — kaun jeetega?</h4>' +
+    '<button class="opt-btn' + (myVote === 'a' ? ' voted' : '') + '" data-pk-side="a"' + (currentPK.ended || myVote ? ' disabled' : '') + '>' +
+    escapeHtml(currentPK.a.name) + ' <span class="pct">' + c.a + ' vote</span></button>' +
+    '<button class="opt-btn' + (myVote === 'b' ? ' voted' : '') + '" data-pk-side="b"' + (currentPK.ended || myVote ? ' disabled' : '') + '>' +
+    escapeHtml(currentPK.b.name) + ' <span class="pct">' + c.b + ' vote</span></button>' +
+    '<div class="game-meta">60 second • sirf mazak — koi paise nahi' + (currentPK.ended ? ' • Khatam' : '') + '</div>';
+  if (currentPK.ended) {
+    var winner = c.a === c.b ? null : (c.a > c.b ? currentPK.a : currentPK.b);
+    html += winner
+      ? '<div class="game-winner">🏆 ' + escapeHtml(winner.name) + ' jeet gaya! (+10 Dosti Points)</div>'
+      : '<div class="game-winner">🤝 Barabar! Dono jeet gaye.</div>';
+  }
+  card.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function votePK(side) {
+  if (!currentPK || currentPK.ended) return;
+  broadcast({ type: 'pk-vote', pkId: currentPK.pkId, peerId: myPeerId, side: side });
+  applyPKVote(currentPK.pkId, myPeerId, side);
+}
+
+function applyPKVote(pkId, pid, side) {
+  if (!currentPK || currentPK.pkId !== pkId) return;
+  if (side !== 'a' && side !== 'b') return;
+  currentPK.votes[pid] = side;
+  renderPKCard();
+}
+
+function endPK(pkId) {
+  if (!currentPK || currentPK.pkId !== pkId) return;
+  var c = pkCounts();
+  var winnerPid = c.a === c.b ? '' : (c.a > c.b ? currentPK.a.pid : currentPK.b.pid);
+  if (isHost) broadcast({ type: 'pk-end', pkId: pkId, winnerPid: winnerPid });
+  finalizePK(pkId, winnerPid);
+}
+
+function finalizePK(pkId, winnerPid) {
+  if (!currentPK || currentPK.pkId !== pkId) return;
+  currentPK.ended = true;
+  renderPKCard();
+  if (winnerPid === myPeerId) addPoints(10);
+  if (pkTimer) { clearTimeout(pkTimer); pkTimer = null; }
+}
+
+/* ---------------- Room history + favourites (sirf is browser mein) -------- */
+
+function loadRoomHistory() {
+  try { return JSON.parse(localStorage.getItem('minsonia-room-history') || '[]'); } catch (e) { return []; }
+}
+
+function saveRoomToHistory(code, topicText) {
+  var h = loadRoomHistory().filter(function (r) { return r.code !== code; });
+  h.unshift({ code: code, topic: topicText || 'MinSonia Room', at: Date.now() });
+  h = h.slice(0, 10);
+  try { localStorage.setItem('minsonia-room-history', JSON.stringify(h)); } catch (e) { /* ignore */ }
+  renderMyRooms();
+}
+
+function loadRoomFavs() {
+  try { return JSON.parse(localStorage.getItem('minsonia-room-favs') || '[]'); } catch (e) { return []; }
+}
+
+function toggleRoomFav(code) {
+  var f = loadRoomFavs();
+  var i = f.indexOf(code);
+  if (i === -1) f.push(code); else f.splice(i, 1);
+  try { localStorage.setItem('minsonia-room-favs', JSON.stringify(f)); } catch (e) { /* ignore */ }
+  renderMyRooms();
+}
+
+function timeAgoStr(ms) {
+  var u = (typeof window !== 'undefined') ? window.MinSoniaUtils : null;
+  if (u && u.timeAgo) return u.timeAgo(new Date(ms));
+  return '';
+}
+
+function renderMyRooms() {
+  var card = $('my-rooms');
+  var list = $('my-rooms-list');
+  if (!card || !list) return;
+  var h = loadRoomHistory();
+  var favs = loadRoomFavs();
+  if (!h.length) { card.classList.add('hidden'); return; }
+  card.classList.remove('hidden');
+  h.sort(function (a, b) {
+    var fa = favs.indexOf(a.code) !== -1 ? 1 : 0;
+    var fb = favs.indexOf(b.code) !== -1 ? 1 : 0;
+    return (fb - fa) || (b.at - a.at);
+  });
+  list.innerHTML = h.map(function (r) {
+    var fav = favs.indexOf(r.code) !== -1;
+    return '<div class="my-room-row"><span class="mr-topic">' + escapeHtml(r.topic) + '</span>' +
+      '<span class="mr-code">' + escapeHtml(r.code) + '</span>' +
+      '<span class="mr-time">' + escapeHtml(timeAgoStr(r.at)) + '</span>' +
+      '<button class="btn tiny" data-rejoin="' + escapeHtml(r.code) + '">Join Karo</button>' +
+      '<button class="btn tiny ghost" data-fav="' + escapeHtml(r.code) + '">' + (fav ? '★ Favourite' : '☆ Favourite') + '</button></div>';
+  }).join('');
+}
+
 /* ---------------- Host discovery + migration ---------------- */
 
 function connectToHost() {
@@ -859,7 +1575,7 @@ function connectToHost() {
   wireDataConnection(conn, false);
   conn.on('open', function () {
     hostConn = conn;
-    conn.send({ type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto });
+    conn.send({ type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto, role: myRole });
   });
 }
 
@@ -902,11 +1618,17 @@ function tryClaimHost() {
     hostPeer = hp;
     isHost = true;
     currentHostId = hostPeerId(roomCode);
+    coHostPid = ''; // naya host, co-host dobara chuna jayega
     setupHostPeer(hp);
     $('host-badge').classList.remove('hidden');
     /* Naya host purane host ka lock nahi jaanta (lock purane host ke
        doston ke liye tha) — imaandaari se unlock kar do aur sab ko bata do. */
     var wasLocked = roomLocked;
+    refreshHostButtons();
+    reassignSeats();
+    broadcast({ type: 'new-host', hostId: currentHostId });
+    /* new-host PEHLE broadcast karo — warna receivers ka currentHostId
+       abhi purana hota hai aur upar wala guard room-lock ko rok deta hai. */
     if (wasLocked) {
       roomLocked = false;
       var lockBtn = $('btn-lock');
@@ -914,9 +1636,6 @@ function tryClaimHost() {
       updateLockBadge();
       broadcast({ type: 'room-lock', locked: false });
     }
-    refreshHostButtons();
-    reassignSeats();
-    broadcast({ type: 'new-host', hostId: currentHostId });
     setRoomStatus(wasLocked
       ? 'Tum ab host ho — host badalte hi room unlock ho gaya hai, dobara lock kar sakte ho.'
       : 'Tum ab host ho — naye log tumse connect honge.');
@@ -990,11 +1709,50 @@ function fsPartsCol(api) { return api.collection(api.db, 'rooms', roomCode, 'par
 function fsSignalsCol(api) { return api.collection(api.db, 'rooms', roomCode, 'signals'); }
 
 function fsParticipantData(api, isHostFlag) {
-  return {
+  var d = {
     name: myName, uid: myUid || '', photo: myPhoto || '',
     isHost: !!isHostFlag,
     joinedAt: api.serverTimestamp(), lastSeen: api.serverTimestamp()
   };
+  /* Naye fields sirf tab jab rules naye hon — purane rules (publish se
+     pehle) in fields par permission-denied dete hain; tab fsUseOldShape
+     true ho jata hai aur app purani shape par chalti hai (roles/co-host
+     band, baaki sab chalta hai). */
+  if (!fsUseOldShape) { d.role = myRole; d.handRaised = false; }
+  return d;
+}
+
+/* Apni participant doc likho — purane rules par permission-denied aaye to
+   ek dafa purani shape se dobara try karo (roles ke baghair). */
+function fsSetMyParticipant(api, isHostFlag) {
+  var ref = api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid);
+  return api.setDoc(ref, fsParticipantData(api, isHostFlag)).catch(function (e) {
+    if (e && e.code === 'permission-denied' && !fsUseOldShape) {
+      fsUseOldShape = true;
+      return api.setDoc(ref, fsParticipantData(api, isHostFlag));
+    }
+    throw e;
+  });
+}
+
+function fsRoomData(api) {
+  var d = {
+    topic: topic, theme: roomTheme, locked: false, hostPid: myPeerId,
+    createdAt: api.serverTimestamp(), expiresAt: Date.now() + 24 * 3600 * 1000
+  };
+  if (!fsUseOldShape) d.coHostPid = '';
+  return d;
+}
+
+function fsSetRoomDoc(api) {
+  var ref = api.doc(api.db, 'rooms', roomCode);
+  return api.setDoc(ref, fsRoomData(api)).catch(function (e) {
+    if (e && e.code === 'permission-denied' && !fsUseOldShape) {
+      fsUseOldShape = true;
+      return api.setDoc(ref, fsRoomData(api));
+    }
+    throw e;
+  });
 }
 
 /* Firestore na chale to PeerJS fallback (uske apne retry + timeout hain). */
@@ -1021,12 +1779,8 @@ function fsCreateRoom() {
   isHost = true;
   joinCompleted = true;
   signalMode = 'firestore';
-  var roomData = {
-    topic: topic, theme: roomTheme, locked: false, hostPid: myPeerId,
-    createdAt: api.serverTimestamp(), expiresAt: Date.now() + 24 * 3600 * 1000
-  };
-  api.setDoc(api.doc(api.db, 'rooms', roomCode), roomData).then(function () {
-    return api.setDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), fsParticipantData(api, true));
+  fsSetRoomDoc(api).then(function () {
+    return fsSetMyParticipant(api, true);
   }).then(function () {
     fsJoinedAt[fsMyPid] = Date.now();
     fsStartListeners();
@@ -1065,8 +1819,9 @@ function fsJoinRoom() {
     topic = (typeof d.topic === 'string' && d.topic) ? d.topic : 'MinSonia Room';
     if (typeof d.theme === 'string' && THEME_NAMES[d.theme]) roomTheme = d.theme;
     roomLocked = !!d.locked;
+    if (typeof d.coHostPid === 'string') coHostPid = d.coHostPid;
     currentHostId = (typeof d.hostPid === 'string' && d.hostPid) ? d.hostPid : '';
-    return api.setDoc(api.doc(api.db, 'rooms', roomCode, 'participants', fsMyPid), fsParticipantData(api, false));
+    return fsSetMyParticipant(api, false);
   }).then(function (skipped) {
     if (!signalMode) return; // upar room-na-mila par fail ho chuka
     fsJoinedAt[fsMyPid] = Date.now();
@@ -1108,6 +1863,9 @@ function fsStartListeners() {
       roomTheme = d.theme; applyRoomTheme();
     }
     roomLocked = !!d.locked; updateLockBadge();
+    if (typeof d.coHostPid === 'string' && d.coHostPid !== coHostPid) {
+      coHostPid = d.coHostPid; refreshHostButtons();
+    }
     if (typeof d.hostPid === 'string' && d.hostPid && d.hostPid !== currentHostId) {
       currentHostId = d.hostPid;
       reassignSeats(); refreshHostButtons();
@@ -1120,7 +1878,11 @@ function fsStartListeners() {
       var pid = ch.doc.id, d = ch.doc.data() || {};
       var joinedMs = (d.joinedAt && d.joinedAt.toMillis) ? d.joinedAt.toMillis() : Date.now();
       fsJoinedAt[pid] = joinedMs;
-      if (pid === fsMyPid) return;
+      if (pid === fsMyPid) {
+        /* Apni doc mein role badla — host ne seat di (listener → speaker). */
+        if (d.role === 'speaker' && myRole === 'listener') becomeSpeaker();
+        return;
+      }
       var seen = (d.lastSeen && d.lastSeen.toMillis) ? d.lastSeen.toMillis() : Date.now();
       if (ch.type === 'removed') {
         delete fsSeen[pid]; delete fsJoinedAt[pid];
@@ -1129,8 +1891,11 @@ function fsStartListeners() {
         return;
       }
       fsSeen[pid] = seen;
-      addParticipant(pid, d.name, d.uid, d.photo);
-      if (d.isHost) { currentHostId = pid; reassignSeats(); refreshHostButtons(); }
+      addParticipant(pid, d.name, d.uid, d.photo, d.role || 'speaker', !!d.handRaised);
+      /* 30 Nov 2026 audit: participant doc ka isHost flag host ki source
+         of truth NAHI hai — koi bhi apni doc mein isHost=true likh sakta
+         tha aur Seat 1 + crown chura sakta tha. Sirf room doc ka hostPid
+         host batata hai (upar room-doc listener). */
       /* Sirf 'added' par connect karo — heartbeat 'modified' par dobara
          connect karne se duplicate calls ban jati hain. */
       if (ch.type === 'added') maybeConnectTo(pid);
@@ -1292,7 +2057,7 @@ function fsWireChannel(pid, dc) {
   dc.onopen = function () {
     if (pid === currentHostId && !isHost) {
       hostConn = dc;
-      fsSendTo(pid, { type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto });
+      fsSendTo(pid, { type: 'hello', name: myName, uid: myUid, username: myUsername, photo: myPhoto, role: myRole });
     }
   };
   dc.onmessage = function (ev) {
@@ -1411,6 +2176,7 @@ function fsClaimHost() {
       if (oldHost && oldHost !== currentHostId) throw new Error('taken');
       if (!oldHost) {
         var upd = { hostPid: fsMyPid };
+        if (!fsUseOldShape) upd.coHostPid = '';
         if (wasLocked) upd.locked = false;
         tx.update(roomRef, upd);
         tx.update(selfRef, { isHost: true });
@@ -1424,6 +2190,7 @@ function fsClaimHost() {
           if (Date.now() - ms < FS_STALE_MS) throw new Error('taken');
         }
         var upd2 = { hostPid: fsMyPid };
+        if (!fsUseOldShape) upd2.coHostPid = '';
         if (wasLocked) upd2.locked = false;
         tx.update(roomRef, upd2);
         tx.update(selfRef, { isHost: true });
@@ -1432,8 +2199,17 @@ function fsClaimHost() {
   }).then(function () {
     isHost = true;
     currentHostId = fsMyPid;
+    coHostPid = ''; // naya host, co-host dobara chuna jayega
     var badge = $('host-badge');
     if (badge) badge.classList.remove('hidden');
+    refreshHostButtons();
+    reassignSeats();
+    Object.keys(participants).forEach(function (pid) {
+      if (pid !== fsMyPid) maybeConnectTo(pid);
+    });
+    broadcast({ type: 'new-host', hostId: currentHostId });
+    /* new-host PEHLE (upar wala guard room-lock ko purane host se hi
+       maanta hai) — Firestore mode mein room doc bhi sync karta hai. */
     if (wasLocked) {
       roomLocked = false;
       var lockBtn = $('btn-lock');
@@ -1441,12 +2217,6 @@ function fsClaimHost() {
       updateLockBadge();
       broadcast({ type: 'room-lock', locked: false });
     }
-    refreshHostButtons();
-    reassignSeats();
-    Object.keys(participants).forEach(function (pid) {
-      if (pid !== fsMyPid) maybeConnectTo(pid);
-    });
-    broadcast({ type: 'new-host', hostId: currentHostId });
     setRoomStatus(wasLocked
       ? 'Tum ab host ho — host badalte hi room unlock ho gaya hai, dobara lock kar sakte ho.'
       : 'Tum ab host ho — naye log tumse connect honge.');
@@ -1545,9 +2315,16 @@ function enterRoomUI() {
   $('room-topic').textContent = topic || 'MinSonia Room';
   $('room-code').textContent = roomCode;
   $('host-badge').classList.toggle('hidden', !isHost);
+  var cb = $('cohost-badge');
+  if (cb) cb.classList.toggle('hidden', !amCoHost());
   applyRoomTheme();
   showScreen('room');
-  addParticipant(myPeerId, myName, myUid, myPhoto);
+  /* 30 Nov 2026 audit: room khulte hi page upar scroll karo — landing par
+     user Room Banao card tak neeche scroll kar ke aata hai; room khulne par
+     wahi scroll position rehti thi aur room header (lock button samet)
+     fold se bahar chala jata tha (~106px upar). */
+  try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+  addParticipant(myPeerId, myName, myUid, myPhoto, myRole, false);
   var myTile = tiles[myPeerId];
   if (myTile && localStream) attachAnalyser(myPeerId, localStream, myTile);
   refreshHostButtons();
@@ -1558,6 +2335,21 @@ function enterRoomUI() {
   addPoints(5);
   if (pointsTimer) clearInterval(pointsTimer);
   pointsTimer = setInterval(function () { if (roomJoined()) addPoints(1); }, 60000);
+  /* Naya room — games ka purana state saaf karo + history mein save karo. */
+  currentPoll = null; currentQuiz = null; currentPK = null;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (quizTimer) { clearTimeout(quizTimer); quizTimer = null; }
+  if (pkTimer) { clearTimeout(pkTimer); pkTimer = null; }
+  var pc = $('poll-composer'); if (pc) pc.classList.add('hidden');
+  var kc = $('pk-composer'); if (kc) kc.classList.add('hidden');
+  saveRoomToHistory(roomCode, topic);
+  /* Call ke liye banaya gaya room ho to caller ko code de do. */
+  if (pendingCallResolve) {
+    var r = pendingCallResolve;
+    pendingCallResolve = null; pendingCallReject = null;
+    myCallCode = roomCode;
+    r(roomCode);
+  }
   var url = location.pathname + '?room=' + roomCode;
   history.replaceState(null, '', url);
 }
@@ -1585,13 +2377,13 @@ function readIdentityFromBridge() {
    (WebRTC mein doosre ka mic zabardasti band nahi ho sakta; client
    host ka hukum maanta hai). User khud dobara chalu kar sakta hai. */
 function hostMute(peerId) {
-  if (!isHost || peerId === myPeerId) return;
+  if (!canModerate() || peerId === myPeerId) return;
   broadcast({ type: 'host-mute', peerId: peerId });
   setRoomStatus((participants[peerId] ? participants[peerId].name : 'User') + ' ka mic band kar diya.');
 }
 
 function hostKick(peerId) {
-  if (!isHost || peerId === myPeerId) return;
+  if (!canModerate() || peerId === myPeerId) return;
   var name = participants[peerId] ? participants[peerId].name : 'User';
   broadcast({ type: 'kick', peerId: peerId });
   removeParticipant(peerId);
@@ -1716,6 +2508,7 @@ function createRoom() {
   if (myUid) myName = (window.MinSoniaFB.user.displayName || myName);
   topic = ($('create-topic').value || '').trim() || 'MinSonia Room';
   roomTheme = selectedTheme; // host ne jo theme chuna, wahi room ka theme
+  myRole = 'speaker'; // host hamesha speaker hota hai
   localStorage.setItem('minsonia-name', myName);
   setActionBusy('create', true);
   showActionBanner('Mic ki permission maang rahe hain…', 'progress', false);
@@ -1866,12 +2659,15 @@ function joinRoom() {
   roomCode = code;
   topic = 'MinSonia Room';
   joinCompleted = false;
+  /* Listener join (SUGO style): bina mic ke, sirf suno — mic ki
+     permission hi nahi maangi jati, haath utha kar seat maang sakte ho. */
+  var listenOnly = !!($('join-listen-only') && $('join-listen-only').checked);
+  myRole = listenOnly ? 'listener' : 'speaker';
   localStorage.setItem('minsonia-name', myName);
   setActionBusy('join', true);
   showActionBanner('Room dhoond rahe hain…', 'progress', false);
 
-  getMicWithTimeout().then(function (stream) {
-    localStream = stream;
+  var afterMic = function () {
     isHost = false;
     /* Pehle Firestore signalling try karo; na chale to PeerJS fallback. */
     fsProbe().then(function (mode) {
@@ -1879,9 +2675,40 @@ function joinRoom() {
       if (!peerJsReady()) { stopLocalStream(); return; }
       tryJoinPeer();
     });
+  };
+  if (listenOnly) {
+    localStream = null;
+    afterMic();
+    return;
+  }
+  getMicWithTimeout().then(function (stream) {
+    localStream = stream;
+    afterMic();
   }).catch(function (err) {
     roomActionFailed('join', micErrorMessage(err));
   });
+}
+
+/* Call ke liye room banao (firebase-app.js se): topic "📞 Call — naam",
+   code milte hi Promise resolve — caller phir DM se invite bhejta hai. */
+function startOutgoingCall(calleeName, calleeUid) {
+  return new Promise(function (resolve, reject) {
+    pendingCallResolve = resolve;
+    pendingCallReject = reject;
+    myCallPeerUid = calleeUid || '';
+    readIdentityFromBridge();
+    var me = (window.MinSoniaFB && window.MinSoniaFB.user && window.MinSoniaFB.user.displayName) || myName || 'Mehman';
+    var cn = $('create-name'); if (cn) cn.value = me;
+    var ct = $('create-topic'); if (ct) ct.value = '📞 Call — ' + (calleeName || 'Dost');
+    selectedTheme = 'chai';
+    createRoom();
+  });
+}
+
+function joinRoomByCode(code) {
+  var el = $('join-code');
+  if (el) el.value = code;
+  joinRoom();
 }
 
 /* Join ke liye Peer banao — create jaisa hi retry logic (peerOpenFailed). */
@@ -1942,6 +2769,17 @@ function tryJoinPeer() {
 }
 
 function leaveRoom(notice) {
+  /* 30 Nov 2026 audit: 'bye' broadcast signalMode=null karne KE BAAD hota
+     tha — Firestore mode mein broadcast tab PeerJS path leta tha (koi
+     connection nahi) aur 'bye' kabhi kisi ko nahi milta tha. Pehle
+     broadcast karo, phir state saaf karo. */
+  broadcast({ type: 'bye' });
+  /* Outgoing call thi to dost ko batao ke call khatam (DM se). */
+  if (myCallCode) {
+    var fb = (typeof window !== 'undefined') ? window.MinSoniaFB : null;
+    if (fb && fb.notifyCallEnded) fb.notifyCallEnded(myCallCode, myCallPeerUid);
+    myCallCode = ''; myCallPeerUid = '';
+  }
   /* Firestore mode mein pehle apni participant doc mitao — warna baaki
      logon ko 60s tak lagega ke tum abhi room mein ho. */
   if (signalMode === 'firestore') fsLeaveCleanup();
@@ -1950,9 +2788,13 @@ function leaveRoom(notice) {
   peerRetryToken++; /* pending retry radd — leave ke baad naya Peer na bane */
   if (joinWatchdog) { clearTimeout(joinWatchdog); joinWatchdog = null; }
   if (pointsTimer) { clearInterval(pointsTimer); pointsTimer = null; }
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (quizTimer) { clearTimeout(quizTimer); quizTimer = null; }
+  if (pkTimer) { clearTimeout(pkTimer); pkTimer = null; }
+  currentPoll = null; currentQuiz = null; currentPK = null;
+  if (pendingCallReject) { var rj = pendingCallReject; pendingCallResolve = null; pendingCallReject = null; rj(new Error('left')); }
   hideActionBanner();
   resetActionButtons();
-  broadcast({ type: 'bye' });
   try {
     if (localStream) localStream.getTracks().forEach(function (t) { t.stop(); });
   } catch (e) { /* ignore */ }
@@ -1962,6 +2804,8 @@ function leaveRoom(notice) {
   hostPeer = null;
   hostConn = null;
   currentHostId = '';
+  coHostPid = '';
+  myRole = 'speaker';
   isHost = false;
   roomCode = '';
   topic = '';
@@ -1986,6 +2830,12 @@ function leaveRoom(notice) {
   var rtoast = $('room-toast');
   if (rtoast) rtoast.classList.add('hidden');
   $('participants').innerHTML = '';
+  var lrow = $('listeners-row');
+  if (lrow) lrow.innerHTML = '';
+  var lblock = $('listeners-block');
+  if (lblock) lblock.classList.add('hidden');
+  var lbar = $('listener-bar');
+  if (lbar) lbar.classList.add('hidden');
   $('chat-messages').innerHTML = '';
   /* Agle room ke liye UI reset — warna purana mute/lock/chat state reh jata. */
   setMuteBtn();
@@ -2006,7 +2856,14 @@ function leaveRoom(notice) {
 /* ---------------- Controls ---------------- */
 
 function toggleMute() {
-  if (!localStream) return;
+  if (myRole === 'listener') {
+    setRoomStatus('Tum listener ho — mic band hai. Bolne ke liye 🙋 Haath Uthao dabao, host seat dega to mic chalu hoga.');
+    return;
+  }
+  if (!localStream) {
+    setRoomStatus('Mic abhi nahi mila — room dobara join karo.');
+    return;
+  }
   muted = !muted;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = !muted; });
   setMuteBtn();
@@ -2015,12 +2872,19 @@ function toggleMute() {
     var state = myTile.querySelector('.pstate');
     if (state) state.textContent = muted ? 'Mic band hai' : 'Bol rahe ho';
   }
+  setRoomStatus(muted ? 'Mic band kar diya.' : 'Mic chalu hai — bol rahe ho.');
 }
 
 function sendChat() {
   var input = $('chat-input');
   var text = (input.value || '').trim();
   if (!text || !roomJoined()) return;
+  /* Saaf Baat filter — gaali par message bhejo hi mat, saaf wajah batao. */
+  var u = (typeof window !== 'undefined') ? window.MinSoniaUtils : null;
+  if (u && u.containsBadWords && u.containsBadWords(text)) {
+    setRoomStatus('Ye lafz yahan nahi chalte — dobara saaf lafzon mein likho.');
+    return;
+  }
   addChatMessage(myName + ' (Tum)', text, true);
   broadcast({ type: 'chat', name: myName, text: text });
   input.value = '';
@@ -2286,13 +3150,112 @@ if (typeof document !== 'undefined') {
       var locked = e.target.closest('.seat-locked');
       if (locked) { setRoomStatus('Room locked hai — sirf host ke friends join kar sakte hain.'); return; }
       var btn = e.target.closest('button[data-host-act]');
-      if (!btn) return;
-      var act = btn.getAttribute('data-host-act');
-      var pid = btn.getAttribute('data-peer');
-      if (act === 'mute') hostMute(pid);
-      else if (act === 'kick') hostKick(pid);
-      else if (act === 'report') openReportModal(pid);
+      if (btn) {
+        var act = btn.getAttribute('data-host-act');
+        var pid = btn.getAttribute('data-peer');
+        if (act === 'mute') hostMute(pid);
+        else if (act === 'kick') hostKick(pid);
+        else if (act === 'report') openReportModal(pid);
+        else if (act === 'cohost') setCoHost(pid);
+        else if (act === 'uncohost') setCoHost('');
+        else if (act === 'block') blockPeer(pid);
+        return;
+      }
+      /* Tile par tap — actions kholo/band karo (30 Nov 2026: pehle actions
+         hamesha dikhte the 26px par — bahut chhote; ab tap par khulte hain
+         aur 38px ke hote hain). */
+      var tile = e.target.closest('.tile.seat');
+      if (tile && tile.dataset.peerId && tile.dataset.peerId !== myPeerId) {
+        document.querySelectorAll('.tile.expanded').forEach(function (t) {
+          if (t !== tile) t.classList.remove('expanded');
+        });
+        tile.classList.toggle('expanded');
+      }
     });
+    /* Listeners row — "Seat do" / Nikaalo (delegation). */
+    var listenersRow = $('listeners-row');
+    if (listenersRow) listenersRow.addEventListener('click', function (e) {
+      var grant = e.target.closest('button[data-grant-seat]');
+      if (grant) { grantSeat(grant.getAttribute('data-grant-seat')); return; }
+      var btn = e.target.closest('button[data-host-act]');
+      if (btn && btn.getAttribute('data-host-act') === 'kick') hostKick(btn.getAttribute('data-peer'));
+    });
+    /* Mere Rooms — dobara join / favourite (delegation). */
+    var myRoomsList = $('my-rooms-list');
+    if (myRoomsList) myRoomsList.addEventListener('click', function (e) {
+      var rj = e.target.closest('button[data-rejoin]');
+      if (rj) {
+        var code = rj.getAttribute('data-rejoin');
+        var jc = $('join-code');
+        if (jc) jc.value = code;
+        joinRoom();
+        return;
+      }
+      var fv = e.target.closest('button[data-fav]');
+      if (fv) toggleRoomFav(fv.getAttribute('data-fav'));
+    });
+    /* Listener bar — haath uthao. */
+    var raiseBtn = $('btn-raise-hand');
+    if (raiseBtn) raiseBtn.addEventListener('click', raiseHand);
+    /* Fun row — Sawaal / Gaana / Poll / Quiz / PK. */
+    var ibBtn = $('btn-icebreaker');
+    if (ibBtn) ibBtn.addEventListener('click', sendIcebreaker);
+    var muBtn = $('btn-music');
+    if (muBtn) muBtn.addEventListener('click', sendMusicLink);
+    var pollBtn = $('btn-poll');
+    if (pollBtn) pollBtn.addEventListener('click', function () {
+      var comp = $('poll-composer');
+      if (comp) comp.classList.toggle('hidden');
+      var kc = $('pk-composer');
+      if (kc) kc.classList.add('hidden');
+    });
+    var pollStart = $('btn-poll-start');
+    if (pollStart) pollStart.addEventListener('click', startPoll);
+    var quizBtn = $('btn-quiz');
+    if (quizBtn) quizBtn.addEventListener('click', function () {
+      if (!isHost) return;
+      if (currentQuiz) { setRoomStatus('Quiz pehle se chal raha hai.'); return; }
+      startQuiz();
+    });
+    var pkBtn = $('btn-pk');
+    if (pkBtn) pkBtn.addEventListener('click', function () {
+      var comp = $('pk-composer');
+      if (!comp) return;
+      comp.classList.toggle('hidden');
+      var pc2 = $('poll-composer');
+      if (pc2) pc2.classList.add('hidden');
+      if (!comp.classList.contains('hidden')) {
+        /* PK ke liye 2 speakers chuno — select bharo. */
+        var speakers = Object.keys(participants).filter(function (id) { return participants[id].role !== 'listener'; });
+        var opts = speakers.map(function (id) {
+          return '<option value="' + escapeHtml(id) + '">' + escapeHtml(participants[id].name) + '</option>';
+        }).join('');
+        var sa = $('pk-a'), sb = $('pk-b');
+        if (sa) sa.innerHTML = opts;
+        if (sb) sb.innerHTML = opts;
+        if (sb && speakers.length > 1) sb.value = speakers[1];
+      }
+    });
+    var pkStart = $('btn-pk-start');
+    if (pkStart) pkStart.addEventListener('click', startPK);
+    /* Game cards — poll / quiz / PK vote buttons (delegation). */
+    var chatBox2 = $('chat-messages');
+    if (chatBox2) chatBox2.addEventListener('click', function (e) {
+      var po = e.target.closest('button[data-poll-opt]');
+      if (po) { votePoll(parseInt(po.getAttribute('data-poll-opt'), 10)); return; }
+      var qo = e.target.closest('button[data-quiz-opt]');
+      if (qo) { answerQuiz(parseInt(qo.getAttribute('data-quiz-opt'), 10)); return; }
+      var pk = e.target.closest('button[data-pk-side]');
+      if (pk) { votePK(pk.getAttribute('data-pk-side')); return; }
+    });
+    /* Internet band/chalu — room mein saaf batao. */
+    window.addEventListener('offline', function () {
+      if (roomJoined()) setRoomStatus('Internet band hai — awaz ruk sakti hai. Connect hote hi theek ho jayegi.');
+    });
+    window.addEventListener('online', function () {
+      if (roomJoined()) setRoomStatus('Internet wapas aa gaya.');
+    });
+    renderMyRooms();
     $('btn-copy').addEventListener('click', copyInviteLink);
     $('btn-send').addEventListener('click', sendChat);
     $('chat-input').addEventListener('keydown', function (e) {
@@ -2346,12 +3309,40 @@ if (typeof window !== 'undefined') {
     get participants() { return participants; },
     get rtcPeers() { return rtcPeers; },
     get rtcChannels() { return rtcChannels; },
+    get myRole() { return myRole; },
+    get coHostPid() { return coHostPid; },
+    get currentPoll() { return currentPoll; },
+    get currentQuiz() { return currentQuiz; },
+    get currentPK() { return currentPK; },
+    get roomLocked() { return roomLocked; },
     fsProbe: fsProbe,
     fsCreateRoom: fsCreateRoom,
     fsJoinRoom: fsJoinRoom,
     fsConnectTo: fsConnectTo,
     fsClaimHost: fsClaimHost,
     fsTeardown: fsTeardown,
-    leaveRoom: leaveRoom
+    leaveRoom: leaveRoom,
+    grantSeat: grantSeat,
+    raiseHand: raiseHand,
+    setCoHost: setCoHost,
+    startPoll: startPoll,
+    startQuiz: startQuiz,
+    startPK: startPK,
+    votePoll: votePoll,
+    votePK: votePK,
+    endPoll: endPoll,
+    endQuiz: endQuiz,
+    endPK: endPK,
+    sendIcebreaker: sendIcebreaker,
+    renderMyRooms: renderMyRooms,
+    loadRoomHistory: loadRoomHistory,
+    toggleRoomFav: toggleRoomFav
+  };
+  /* firebase-app.js (calls) ke liye bridge. */
+  window.MinSoniaApp = {
+    joinRoomByCode: joinRoomByCode,
+    startOutgoingCall: startOutgoingCall,
+    get roomCode() { return roomCode; },
+    get inRoom() { return !!roomCode; }
   };
 }

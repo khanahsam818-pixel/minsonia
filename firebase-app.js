@@ -135,6 +135,7 @@ async function loadFirebase() {
       signInWithPopup: authMod.signInWithPopup,
       GoogleAuthProvider: authMod.GoogleAuthProvider,
       updateProfile: authMod.updateProfile,
+      sendPasswordResetEmail: authMod.sendPasswordResetEmail,
       signOut: authMod.signOut,
       getFirestore: fsMod.getFirestore,
       collection: fsMod.collection,
@@ -208,14 +209,38 @@ async function createProfile(user, displayName, username) {
     tx.set(userRef, {
       username: username,
       displayName: displayName,
+      bio: '',
       photoURL: user.photoURL || '',
       createdAt: F.serverTimestamp(),
       lastSeen: F.serverTimestamp()
     });
   });
   await F.updateProfile(user, { displayName: displayName });
-  currentProfile = { uid: user.uid, username: username, displayName: displayName, photoURL: user.photoURL || '' };
+  currentProfile = { uid: user.uid, username: username, displayName: displayName, bio: '', photoURL: user.photoURL || '' };
   return currentProfile;
+}
+
+/* Apni profile badlo — naam + bio (30 Nov 2026 audit: pehle naam badalne
+   ka koi tareeqa hi nahi tha). Username nahi badalta. */
+async function saveProfile(displayName, bio) {
+  var me = fbAuth && fbAuth.currentUser;
+  if (!me) throw new Error('LOGIN_ZAROORI');
+  displayName = (displayName || '').trim().slice(0, 24);
+  if (displayName.length < 2) throw new Error('NAME_SHORT');
+  bio = (bio || '').trim().slice(0, 80);
+  await F.updateDoc(F.doc(fbDb, 'users', me.uid), { displayName: displayName, bio: bio });
+  await F.updateProfile(me, { displayName: displayName });
+  if (currentProfile) { currentProfile.displayName = displayName; currentProfile.bio = bio; }
+  if (FB.user) FB.user.displayName = displayName;
+  renderAuthBar();
+  prefillNameFromProfile();
+}
+
+/* Password bhool gaye — reset link email par (30 Nov 2026 audit: pehle
+   password bhoolne par account wapas ka koi rasta nahi tha). */
+async function resetPassword(email) {
+  if (!F || !fbAuth) throw new Error('NOT_READY');
+  await F.sendPasswordResetEmail(fbAuth, email);
 }
 
 /* ---------------- Auth ------------------------------------------------------ */
@@ -287,6 +312,10 @@ function friendlyAuthError(e) {
   if (e && e.message === 'USERNAME_INVALID') return 'Username ghalat hai — 3-20 harf, chhote English harf/number/_ se, pehla harf letter ho.';
   if (e && e.message === 'NAME_SHORT') return 'Apna naam likho (kam se kam 2 harf).';
   if (e && e.message === 'NO_USER') return 'Pehle Google se login karo.';
+  if (e && e.message === 'LOGIN_ZAROORI') return 'Pehle login karo.';
+  if (e && e.message === 'NOT_READY') return 'Accounts abhi load ho rahe hain — thoda wait karo.';
+  if (e && e.message === 'NO_APP') return 'Call ka system load nahi hua — page dobara kholo.';
+  if (e && e.message === 'BAD_WORDS') return 'Ye lafz yahan nahi chalte — dobara saaf lafzon mein likho.';
   if (code.indexOf('auth/email-already-in-use') === 0) return 'Is email par account pehle se hai — login karo.';
   if (code.indexOf('auth/invalid-credential') === 0 || code.indexOf('auth/wrong-password') === 0) return 'Email ya password ghalat hai.';
   if (code.indexOf('auth/user-not-found') === 0) return 'Is email par koi account nahi — pehle sign up karo.';
@@ -440,6 +469,8 @@ async function sendChatMessage(chatId, text) {
   if (!me) throw new Error('LOGIN_ZAROORI');
   text = (text || '').trim().slice(0, 1000);
   if (!text) return;
+  /* Saaf Baat filter — gaali par message bhejo hi mat. */
+  if (U && U.containsBadWords && U.containsBadWords(text)) throw new Error('BAD_WORDS');
   await F.addDoc(F.collection(fbDb, 'chats', chatId, 'messages'), {
     senderId: me.uid,
     text: text,
@@ -487,6 +518,146 @@ async function reportUser(opts) {
   });
 }
 FB.reportUser = reportUser;
+FB.blockUser = blockUser;
+
+/* ---------------- 1-to-1 Call (friends only, DM invite + room) ------------- */
+/* SUGO ki 1-to-1 call ka clean version: call = 2 logon ka room. Caller
+   room banata hai (app.js startOutgoingCall), phir DM se "📞CALL:CODE"
+   invite bhejta hai. Callee ka chats listener invite dekh kar ringing
+   modal dikhata hai — Accept par woh usi room mein join ho jata hai.
+   Koi alag calls collection nahi, is liye Firestore rules change nahi
+   hote. Video is round mein nahi — voice call + room chat kaafi hai. */
+var pendingCallCode = '';
+var pendingCallFromUid = '';
+var dismissedCallCodes = {};
+var mySentCallCodes = {};
+var ringTimer = null;
+var ringCtx = null;
+var callTimeout = null;
+
+function startRingtone() {
+  stopRingtone();
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ringCtx = ringCtx || new AC();
+    if (ringCtx.state === 'suspended') ringCtx.resume();
+    var beep = function () {
+      if (!ringCtx) return;
+      [0, 0.25].forEach(function (off) {
+        try {
+          var o = ringCtx.createOscillator();
+          var g = ringCtx.createGain();
+          o.frequency.value = 880;
+          o.connect(g); g.connect(ringCtx.destination);
+          g.gain.setValueAtTime(0.0001, ringCtx.currentTime + off);
+          g.gain.exponentialRampToValueAtTime(0.12, ringCtx.currentTime + off + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, ringCtx.currentTime + off + 0.18);
+          o.start(ringCtx.currentTime + off);
+          o.stop(ringCtx.currentTime + off + 0.2);
+        } catch (e) { /* ignore */ }
+      });
+    };
+    beep();
+    ringTimer = setInterval(beep, 1500);
+  } catch (e) { /* ignore */ }
+}
+
+function stopRingtone() {
+  if (ringTimer) { clearInterval(ringTimer); ringTimer = null; }
+}
+
+function showIncomingCall(fromUid, code) {
+  if (!code || dismissedCallCodes[code]) return;
+  if (pendingCallCode === code) return;
+  /* Khud ki bheji hui invite ya jis room mein pehle se hon — ignore. */
+  if (mySentCallCodes[code]) return;
+  if (window.MinSoniaApp && window.MinSoniaApp.roomCode === code) return;
+  pendingCallCode = code;
+  pendingCallFromUid = fromUid;
+  var nameEl = $('call-from-name');
+  if (nameEl) nameEl.textContent = friendName(fromUid);
+  var modal = $('call-modal');
+  if (modal) modal.classList.remove('hidden');
+  startRingtone();
+  if (callTimeout) clearTimeout(callTimeout);
+  callTimeout = setTimeout(function () { dismissIncomingCall(); }, 30000);
+}
+
+function dismissIncomingCall() {
+  stopRingtone();
+  if (callTimeout) { clearTimeout(callTimeout); callTimeout = null; }
+  var modal = $('call-modal');
+  if (modal) modal.classList.add('hidden');
+  if (pendingCallCode) dismissedCallCodes[pendingCallCode] = true;
+  pendingCallCode = '';
+  pendingCallFromUid = '';
+}
+
+async function startCall(friendUid, friendName) {
+  var me = fbAuth && fbAuth.currentUser;
+  if (!me) throw new Error('LOGIN_ZAROORI');
+  if (!window.MinSoniaApp || !window.MinSoniaApp.startOutgoingCall) throw new Error('NO_APP');
+  var code = await window.MinSoniaApp.startOutgoingCall(friendName, friendUid);
+  mySentCallCodes[code] = true;
+  var chatId = await getOrCreateChat(friendUid);
+  await sendChatMessage(chatId, '📞CALL:' + code);
+  return code;
+}
+
+/* Caller ne room chhoda (call khatam / cancel) — callee ko DM se batao. */
+async function notifyCallEnded(code, toUid) {
+  if (!code || !toUid) return;
+  try {
+    var chatId = await getOrCreateChat(toUid);
+    await sendChatMessage(chatId, '📞CALL-ENDED:' + code);
+  } catch (e) { /* ignore — best effort */ }
+}
+FB.notifyCallEnded = notifyCallEnded;
+
+/* Chats listener se call invites pakdo + Chat tab par activity dot. */
+function checkCallInvites() {
+  var me = fbAuth && fbAuth.currentUser;
+  if (!me) return;
+  Object.values(chatsCache).forEach(function (c) {
+    var lm = c.lastMessage || '';
+    var other = (c.participants || []).filter(function (x) { return x !== me.uid; })[0] || '';
+    if (lm.indexOf('📞CALL:') === 0) {
+      var code = lm.slice(9).trim();
+      if (isValidCallCode(code)) showIncomingCall(other, code);
+    } else if (lm.indexOf('📞CALL-DECLINED:') === 0 || lm.indexOf('📞CALL-ENDED:') === 0) {
+      var code2 = lm.slice(lm.indexOf(':') + 1).trim();
+      if (code2 && code2 === pendingCallCode) {
+        dismissIncomingCall();
+        if (lm.indexOf('DECLINED') !== -1) setChatStatus(friendName(other) + ' ne call decline kar di.');
+      }
+    }
+  });
+}
+
+function isValidCallCode(code) {
+  return /^[A-Z]{3,10}-\d{4}$/.test(code || '');
+}
+
+function updateChatTabDot() {
+  var badge = $('chat-tab-badge');
+  if (!badge) return;
+  var chatsEl = $('screen-chats');
+  if (chatsEl && !chatsEl.classList.contains('hidden')) { badge.classList.add('hidden'); return; }
+  var seenAt = 0;
+  try { seenAt = parseInt(localStorage.getItem('minsonia-chats-seen-at') || '0', 10) || 0; } catch (e) { /* ignore */ }
+  var hasNew = Object.values(chatsCache).some(function (c) {
+    var d = U.toDate(c.lastMessageAt);
+    return d && d.getTime() > seenAt;
+  });
+  badge.classList.toggle('hidden', !hasNew);
+}
+
+function markChatsSeenNow() {
+  try { localStorage.setItem('minsonia-chats-seen-at', String(Date.now())); } catch (e) { /* ignore */ }
+  var badge = $('chat-tab-badge');
+  if (badge) badge.classList.add('hidden');
+}
 
 /* ---------------- Listeners ------------------------------------------------- */
 function stopAllListeners() {
@@ -565,7 +736,11 @@ function startListeners() {
         var other = (d.data().participants || []).filter(function (x) { return x !== me.uid; })[0];
         if (other) ids.push(other);
       });
-      loadFriendProfiles(ids).then(renderChats);
+      loadFriendProfiles(ids).then(function () {
+        renderChats();
+        checkCallInvites();
+        updateChatTabDot();
+      });
     },
     function () { setChatStatus('Chats load nahi hui — internet check kar ke dobara try karo.'); }
   ));
@@ -573,12 +748,14 @@ function startListeners() {
 
 async function loadFriendProfiles(uids) {
   var missing = uids.filter(function (uid) { return uid && !friendsCache[uid]; });
-  for (var i = 0; i < missing.length; i++) {
+  /* 30 Nov 2026 audit: pehle ek-ek karke load hota tha (dost zyada hon to
+     list der se aati thi) — ab parallel. */
+  await Promise.all(missing.map(async function (uid) {
     try {
-      var snap = await F.getDoc(F.doc(fbDb, 'users', missing[i]));
-      if (snap.exists()) friendsCache[missing[i]] = Object.assign({ uid: missing[i] }, snap.data());
+      var snap = await F.getDoc(F.doc(fbDb, 'users', uid));
+      if (snap.exists()) friendsCache[uid] = Object.assign({ uid: uid }, snap.data());
     } catch (e) { /* ignore */ }
-  }
+  }));
 }
 
 function friendName(uid) {
@@ -633,6 +810,10 @@ function prefillNameFromProfile() {
   if (inv) inv.textContent = '@' + currentProfile.username;
   var link = $('my-invite-link');
   if (link) link.value = U.makeInviteLink(location.origin, location.pathname, currentProfile.username);
+  var pn = $('profile-name');
+  if (pn) pn.value = currentProfile.displayName || '';
+  var pb = $('profile-bio');
+  if (pb) pb.value = currentProfile.bio || '';
 }
 
 /* ---------------- UI: friends screen ---------------------------------------- */
@@ -640,18 +821,29 @@ function friendRowHtml(uid) {
   var p = friendsCache[uid] || {};
   var name = p.displayName || p.username || 'Dost';
   var uname = p.username || '';
+  var bio = p.bio || '';
   var online = isOnline(uid);
   var lastSeen = p.lastSeen ? U.timeAgo(U.toDate(p.lastSeen)) : '';
   return '<div class="row">' +
     '<div class="row-avatar">' + esc((name || '?').trim().charAt(0).toUpperCase()) + '</div>' +
     '<div class="row-main"><div class="row-title">' + esc(name) +
     ' <span class="row-sub">@' + esc(uname) + '</span></div>' +
-    '<div class="row-sub">' + (online ? '<span class="dot online"></span>Online' : (lastSeen ? 'Last seen: ' + esc(lastSeen) : '')) + '</div></div>' +
+    '<div class="row-sub">' + (bio ? esc(bio) + ' • ' : '') + (online ? '<span class="dot online"></span>Online' : (lastSeen ? 'Last seen: ' + esc(lastSeen) : '')) + '</div></div>' +
     '<div class="row-btns">' +
+    '<button class="btn small" data-act="call" data-uid="' + esc(uid) + '" data-name="' + esc(name) + '">📞 Call</button>' +
     '<button class="btn small" data-act="chat" data-uid="' + esc(uid) + '">Chat</button>' +
     '<button class="btn small ghost" data-act="remove" data-uid="' + esc(uid) + '" data-name="' + esc(name) + '">Hatao</button>' +
     '<button class="btn small danger" data-act="block" data-uid="' + esc(uid) + '" data-name="' + esc(name) + '" data-username="' + esc(uname) + '">Block</button>' +
     '</div></div>';
+}
+
+/* Chat list mein call invite ka kachha code mat dikhao — saaf lafz mein. */
+function prettyLastMessage(text) {
+  var t = text || 'Abhi koi message nahi';
+  if (t.indexOf('📞CALL:') === 0) return '📞 Call ki hai — join karo';
+  if (t.indexOf('📞CALL-DECLINED:') === 0) return '📞 Call decline ho gayi';
+  if (t.indexOf('📞CALL-ENDED:') === 0) return '📞 Call khatam ho gayi';
+  return t;
 }
 
 function renderFriends() {
@@ -721,7 +913,7 @@ function renderChats() {
   list.innerHTML = chats.map(function (c) {
     var other = (c.participants || []).filter(function (x) { return x !== me.uid; })[0] || '';
     var name = friendName(other);
-    var last = c.lastMessage || 'Abhi koi message nahi';
+    var last = prettyLastMessage(c.lastMessage);
     return '<div class="row chat-row" data-chat="' + esc(c.id) + '">' +
       '<div class="row-avatar">' + esc((name || '?').trim().charAt(0).toUpperCase()) + '</div>' +
       '<div class="row-main"><div class="row-title">' + esc(name) + '</div>' +
@@ -757,11 +949,34 @@ function openChatView(chatId) {
       }
       snap.forEach(function (d) {
         var m = d.data();
+        var txt = m.text || '';
+        var time = U.formatTime(U.toDate(m.createdAt) || new Date());
+        /* Call invite — card + Join button (kachha code text nahi). */
+        if (txt.indexOf('📞CALL:') === 0) {
+          var code = txt.slice(9).trim();
+          var cdiv = document.createElement('div');
+          cdiv.className = 'dm-msg' + (m.senderId === me.uid ? ' mine' : '');
+          cdiv.innerHTML = '<span>📞 Call — room ' + esc(code) + '</span>' +
+            '<button class="btn small" data-call-join="' + esc(code) + '">Join Karo</button>' +
+            '<span class="dm-time">' + time + '</span>';
+          box.appendChild(cdiv);
+          return;
+        }
+        if (txt.indexOf('📞CALL-DECLINED:') === 0 || txt.indexOf('📞CALL-ENDED:') === 0) {
+          var sdiv = document.createElement('div');
+          sdiv.className = 'dm-msg';
+          sdiv.innerHTML = '<span>' + (txt.indexOf('DECLINED') !== -1 ? '📞 Call decline ho gayi.' : '📞 Call khatam ho gayi.') + '</span>' +
+            '<span class="dm-time">' + time + '</span>';
+          box.appendChild(sdiv);
+          return;
+        }
         var div = document.createElement('div');
         div.className = 'dm-msg' + (m.senderId === me.uid ? ' mine' : '');
-        var time = U.formatTime(U.toDate(m.createdAt) || new Date());
+        /* 30 Nov 2026 audit: pehle "Seen" kahin nahi dikhta tha — bhejne
+           wale ko pata hi nahi chalta tha message parha gaya ya nahi. */
+        var seen = m.senderId === me.uid && (m.seenBy || []).indexOf(activeChatOtherUid) !== -1;
         div.innerHTML = '<span>' + esc(m.text || '') + '</span>' +
-          '<span class="dm-time">' + time + '</span>';
+          '<span class="dm-time">' + time + (seen ? ' • <span class="dm-seen">Seen</span>' : '') + '</span>';
         box.appendChild(div);
       });
       box.scrollTop = box.scrollHeight;
@@ -798,6 +1013,7 @@ function onAuthChanged(user) {
     });
   } else {
     currentProfile = null;
+    dismissIncomingCall();
     FB.user = null;
     FB.friends = new Set();
     FB.blocked = new Set();
@@ -927,6 +1143,7 @@ function wireUI() {
         setStatus(key === 'friends' ? 'Dost dekhne ke liye pehle login karo.' : 'Chat ke liye pehle login karo.');
         return;
       }
+      if (key === 'chat') markChatsSeenNow();
       if (typeof showScreen === 'function') showScreen(tabs[key]);
     });
   });
@@ -1017,6 +1234,69 @@ function wireUI() {
       googleSave.textContent = gsLabel;
     }
   });
+  /* Password dikhao/chhupao + bhool gaye (30 Nov 2026 audit). */
+  var togglePw = $('btn-toggle-password');
+  if (togglePw) togglePw.addEventListener('click', function () {
+    var pw = $('auth-password');
+    if (!pw) return;
+    pw.type = pw.type === 'password' ? 'text' : 'password';
+    togglePw.textContent = pw.type === 'password' ? '👁️' : '🙈';
+  });
+  var forgotBtn = $('btn-forgot-password');
+  if (forgotBtn) forgotBtn.addEventListener('click', async function () {
+    var email = (($('auth-email') || {}).value || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setStatus('Pehle sahi email likho — reset link usi par jayega.', true); return; }
+    try {
+      await resetPassword(email);
+      setStatus('Password reset ka link ' + email + ' par bhej diya — inbox (ya spam) check karo.');
+    } catch (e) {
+      setStatus('Reset link nahi bheja ja saka — dobara try karo.', true);
+    }
+  });
+  /* Meri Profile save karo. */
+  var saveProfileBtn = $('btn-save-profile');
+  if (saveProfileBtn) saveProfileBtn.addEventListener('click', async function () {
+    var st = $('profile-status');
+    var name = ($('profile-name') || {}).value || '';
+    var bio = ($('profile-bio') || {}).value || '';
+    try {
+      await saveProfile(name, bio);
+      if (st) st.textContent = 'Profile save ho gayi.';
+    } catch (e) {
+      if (st) st.textContent = friendlyAuthError(e);
+    }
+  });
+  /* Incoming call modal — Accept / Decline. */
+  var callAccept = $('btn-call-accept');
+  if (callAccept) callAccept.addEventListener('click', function () {
+    var code = pendingCallCode;
+    dismissIncomingCall();
+    if (code && window.MinSoniaApp && window.MinSoniaApp.joinRoomByCode) {
+      window.MinSoniaApp.joinRoomByCode(code);
+    }
+  });
+  var callDecline = $('btn-call-decline');
+  if (callDecline) callDecline.addEventListener('click', async function () {
+    var code = pendingCallCode;
+    var fromUid = pendingCallFromUid;
+    dismissIncomingCall();
+    if (code && fromUid) {
+      try {
+        var chatId = await getOrCreateChat(fromUid);
+        await sendChatMessage(chatId, '📞CALL-DECLINED:' + code);
+      } catch (e) { /* ignore */ }
+    }
+  });
+  /* DM mein call card ka Join button. */
+  var dmBox = $('dm-messages');
+  if (dmBox) dmBox.addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-call-join]');
+    if (!btn) return;
+    var code = btn.getAttribute('data-call-join');
+    if (code && window.MinSoniaApp && window.MinSoniaApp.joinRoomByCode) {
+      window.MinSoniaApp.joinRoomByCode(code);
+    }
+  });
 
   /* Friends screen. */
   var searchBtn = $('btn-friend-search');
@@ -1073,7 +1353,12 @@ function wireUI() {
     var uid = btn.getAttribute('data-uid');
     var act = btn.getAttribute('data-act');
     try {
-      if (act === 'chat') {
+      if (act === 'call') {
+        var nm = btn.getAttribute('data-name') || 'Dost';
+        setFriendsStatus(nm + ' ko call kar rahe hain — room ban raha hai…');
+        await startCall(uid, nm);
+        setFriendsStatus('Call ka invite bhej diya — ' + nm + ' accept kare to awaz shuru hogi.');
+      } else if (act === 'chat') {
         var chatId = await getOrCreateChat(uid);
         openChatView(chatId);
       } else if (act === 'remove') {
@@ -1139,7 +1424,10 @@ function wireUI() {
     var text = (input.value || '').trim();
     if (!text || !activeChatId) return;
     input.value = '';
-    try { await sendChatMessage(activeChatId, text); } catch (err) { setChatStatus('Message nahi gaya — dobara try karo.'); }
+    try { await sendChatMessage(activeChatId, text); } catch (err) {
+      if (err && err.message === 'BAD_WORDS') setChatStatus('Ye lafz yahan nahi chalte — dobara saaf lafzon mein likho.');
+      else setChatStatus('Message nahi gaya — dobara try karo.');
+    }
   });
   var dmInput = $('dm-input');
   if (dmInput) dmInput.addEventListener('keydown', function (e) {

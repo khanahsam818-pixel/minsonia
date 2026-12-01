@@ -43,7 +43,8 @@ Status tags: ✅ = MVP mein pehle se hai · 🟡 = Phase 1 (web app) · 🔵 = P
 - ✅ Live voice (WebRTC mesh) + **speaking indicator** — kon bol raha hai, highlight + volume bar
 - ✅ Mic mute/unmute, participant list, host badge
 - ✅ Host chala jaye to naya host auto-chunna (host migration)
-- 🟡 **Hand-raise** — bolne ke liye haath uthao, host allow kare (bade rooms ke liye zaroori)
+- ✅ **Listener / speaker roles (30 Nov 2026)** — bina mic ke sirf suno, haath uthao, host seat de to speaker bano; listeners seat grid ke neeche alag dikhte hain
+- ✅ **Co-host (30 Nov 2026)** — host kisi ko co-host banaye (mute/kick kar sakta hai; lock/theme sirf host)
 - 🟡 **Room capacity** — chhote rooms 4–8 (mesh), bade community rooms 20–50 (SFU par, Section 3)
 - 🟡 **Room types** — Public (link se koi bhi friend), Private (sirf chosen friends), Scheduled (waqt fix kar ke room)
 - 🟡 **Room topics/tags** — e.g. Chai Gupshup, Cricket, Study Group, Naat/Mehfil
@@ -51,7 +52,7 @@ Status tags: ✅ = MVP mein pehle se hai · 🟡 = Phase 1 (web app) · 🔵 = P
 - 🔵 **Background music / soundboard** — room mein halki music ya funny sounds (sirf host control)
 
 ### (b) 1-to-1 Voice + Video Calls (sirf friends)
-- 🔵 Friend ko direct voice call karo — bilkul muft, koi coins nahi
+- ✅ **Friend ko direct voice call karo (30 Nov 2026, web)** — bilkul muft, koi coins nahi. Call = 2 logon ka room; DM se "📞CALL:CODE" invite + ringing modal (Accept/Decline). Video abhi nahi — voice call + room chat.
 - 🔵 **Video call** — friends ke saath, camera on/off, mic mute
 - 🔵 Call history (sirf tumhare phone par, server par save nahi)
 - 🔵 Missed call notification
@@ -63,7 +64,7 @@ Status tags: ✅ = MVP mein pehle se hai · 🟡 = Phase 1 (web app) · 🔵 = P
 - 🟡 **Photos share** karo (compress kar ke, free storage limit ke andar)
 - 🟡 **Voice notes** — chhota sa audio message bhej do
 - 🟡 Emoji + stickers (free pack; premium pack sirf theme ke liye, kabhi chat ke liye nahi)
-- 🟡 Message status — sent / delivered / seen (1-to-1 mein)
+- ✅ Message status — sent / delivered / **seen (30 Nov 2026)** — apne message par "Seen" dikhta hai jab dost parh le
 - 🔵 Reply / quote message, message delete (apne liye / sab ke liye)
 
 ### (d) Friends System — koi random discovery nahi
@@ -75,16 +76,17 @@ Status tags: ✅ = MVP mein pehle se hai · 🟡 = Phase 1 (web app) · 🔵 = P
 - ⚠️ **No "nearby people", no "random match", no suggested strangers** — ye feature kabhi nahi aayega. Yehi hamari pehchan hai.
 
 ### (e) Profiles + Verification
-- 🟡 Profile — photo, naam, bio, favourite topic
+- ✅ Profile — photo, naam, **bio (30 Nov 2026, edit kar sakte ho)** — naam + bio doston ko dikhte hain; username nahi badalta
 - 🟡 **Optional verification badge** — photo ya ID se verify karwao to ✓ badge milega; verify kiye baghair bhi app poori chalegi (badge sirf trust ke liye hai, koi feature lock nahi)
 - 🟡 Fake profile report — koi tumhari photo use kare to report karo, 24 ghante mein action
 - 🔵 Profile themes — apna colour/style chuno (premium themes optional khareed, Section 6)
 
 ### (f) Fun — doston ke liye
-- 🔵 **Friendly PK battle** — sirf doston ke beech, fun ke liye: do rooms/teams, votes/gifts se score; **koi paise, koi coins, koi har-jeet ka inaam nahi** — sirf maza. (Note: SUGO wala PK paisa kharch karwata hai; hamara PK sirf dosti wala hai.)
-- 🔵 **Quiz game** — room mein quiz khelo (general knowledge, cricket, Islamic quiz) — host sawal chalaye, sab jawab dein, scoreboard dikhe
-- 🔵 **Music together** — ek gaana sab ek saath suno (YouTube link share kar ke sync play)
-- 🔵 **Polls** — room mein quick vote: "aaj kya khayein?"
+- ✅ **Friendly PK battle (30 Nov 2026, web)** — sirf doston ke beech, fun ke liye: host 2 dost chunta hai, room 60 second vote karta hai, winner ko +10 Dosti Points (free, sirf is phone par); **koi paise, koi coins, koi har-jeet ka inaam nahi** — sirf maza. (Note: SUGO wala PK paisa kharch karwata hai; hamara PK sirf dosti wala hai.)
+- ✅ **Quiz game (30 Nov 2026, web)** — room mein quiz khelo: host shuru karta hai, 10 sawaal (15 second har sawaal), sab jawab dein, scoreboard dikhe
+- ✅ **Music together (30 Nov 2026, web)** — YouTube gaane ka link sab ko bhejo, sab ek saath suno (link chat mein card ki shakal mein)
+- ✅ **Polls (30 Nov 2026, web)** — room mein quick vote: host sawaal + options banaye, sab vote karein, live result + winner (60 second)
+- ✅ **Icebreakers (30 Nov 2026, web)** — 💡 Sawaal button: random Roman Urdu sawaal sab ko bhejo, baat-cheet shuru karo (SUGO ke Topic Bot ka clean version)
 - 🟡 **Reactions** — bolte waqt emoji reaction bhejo (👏 ❤️ 😂) — bina bole appreciate karo
 
 ### (g) Fair Gifts — OPTIONAL, kabhi zaroori nahi
@@ -97,19 +99,19 @@ Status tags: ✅ = MVP mein pehle se hai · 🟡 = Phase 1 (web app) · 🔵 = P
   5. Jo gift mile, uska **hissa creator/host ko** ja sakta hai (baad mein, transparent rate ke saath) — lekin ye earning ka zariya nahi, sirf shukriya ka tareeqa hai.
 
 ### (h) Safety & Moderation
-- 🟡 **Host controls** — kisi ko mute karo, room se nikalo, dobara aane se roko
-- 🟡 **Report / Block** — kisi bhi user, message ya room ko report karo; block karne par woh tumhe kabhi message/call nahi kar sakta
-- 🟡 **Community rules** — app kholte hi ek page: respect, no harassment, no spam, no fake profiles
-- 🟡 **Bad words filter** — gaali/gandi language par warning, repeat par room se nikaal
+- ✅ **Host controls** — kisi ko mute karo, room se nikalo, dobara aane se roko
+- ✅ **Report / Block** — kisi bhi user, message ya room ko report karo; block karne par woh tumhe kabhi message/call nahi kar sakta (block ab room ke tile se bhi hota hai, 30 Nov 2026)
+- ✅ **Community rules** — app kholte hi ek page: respect, no harassment, no spam, no fake profiles
+- ✅ **Bad words filter (30 Nov 2026, client-side pehli line)** — gaali/gandi language par message bhejne se pehle roko + saaf wajah; report/block hi asal moderation hai (server-side filter Phase 1b)
 - 🔵 **Moderation queue** — reports host + (baad mein) team dekhe; 24 ghante mein action ka target
-- 🔵 **Room lock** — host room lock kar de to naya koi join nahi kar sakta
+- ✅ **Room lock** — host room lock kar de to sirf uske friends join kar sakte hain (lock button ab room header mein upar hai — pehle fold se bahar tha)
 - ⚠️ Moderation pehle din se hogi — baad mein add karne ka plan nahi. (Play Store bhi yehi mangta hai — Section 7.)
 
 ### (i) Notifications, Invite Links, Room History
 - 🟡 **Notifications** — friend request, room invite, friend ne room banaya, missed call (sirf zaroori wali; spam notification kabhi nahi)
 - ✅ **Invite links** — copy kar ke WhatsApp par bhejo; link mein room code hota hai
-- 🟡 **Room history** — tumhare banaye/join kiye hue rooms ki list (sirf naam + waqt, koi recording nahi)
-- 🟡 **Favourite rooms** — apni community ka room save karo, dobara ek tap mein join karo
+- ✅ **Room history (30 Nov 2026)** — tumhare banaye/join kiye hue rooms ki list (sirf is browser mein, naam + waqt, koi recording nahi)
+- ✅ **Favourite rooms (30 Nov 2026)** — apni community ka room save karo, dobara ek tap mein join karo
 - 🔵 **Scheduled rooms reminder** — "tumhara room 10 minute mein shuru ho raha hai"
 
 ---
@@ -232,6 +234,22 @@ Rule: **paise sirf khushi se diye jayenge, zaroorat se nahi.** Kabhi pay-to-chat
 2. **Phase 1a shuru karo:** Firebase Auth + friends system + 1-to-1 chat + host controls — web MVP ke upar.
 3. **Pehle 20 testers tayyar rakho:** doston/family ki list banao — launch ke din hi rooms bharne chahiye.
 4. **GitHub Pages par MVP host karo:** dost abhi test karein (README mein steps hain) — real-phone testing se pata chalega ke voice kaisa chal raha hai.
+
+---
+
+## 9. Changelog — 30 Nov 2026 audit round (SUGO feature-parity, clean version)
+
+**SUGO research (fresh, 30 Nov 2026):** v2.54.0 (24–25 Nov 2026), Play ~3.1–3.3★ / ~164K ratings, App Store ~2.97★. Core: public voice rooms, host/co-host/admin/speaker/listener roles, raise-hand, PK battles (5–15 min, gift points), 1-to-1 voice/video, Instant Match (strangers), coins (DM 20–40/message, calls 100+/min), gifts, Wealth/Charm levels, VIP, Intimacy/CP, discovery feed, themed rooms, karaoke/music, trivia, Topic Bot icebreakers, Moments. **#1 complaint: coin-drain.** Scheduled rooms: koi dedicated feature verify nahi hui (sirf recurring-hosting practice). Host crown/throne visual, numeric room-ID label aur exact toolbar buttons — sources se verify nahi hue (screenshot se liye gaye the).
+
+**Built (is round mein):** listener/speaker roles + hand-raise + "Seat do", co-host, free fun PK (60s vote), quiz (10 sawaal, scoreboard), polls (60s, live result), icebreakers (💡 Sawaal), music link share, 1-to-1 voice call (DM invite + ringing), room history + favourites (local), profile edit (naam + bio), password reset + show/hide, DM "Seen", Chat tab activity dot, bad-words filter (client-side), tile actions tap-to-expand (38px), lock button fold fix (room khulte hi `scrollTo(0,0)` — asli wajah scroll position thi), control-message auth (sirf host ki control messages maano), host source-of-truth = room doc (participant isHost override hataya), 'bye' ordering fix, mic toggle toast, online/offline banner, parallel friend-profile load, purane-rules fallback (`fsUseOldShape` — nayi fields par permission-denied aaye to app purani shape se room banata hai, roles band lekin room chalta hai).
+
+**⚠️ Firestore rules dobara publish karni hongi** (roles + co-host ke naye fields `role`/`handRaised`/`coHostPid` ke liye). **Deploy order: pehle rules publish, phir site files upload** — live SDK check se prove hua ke nayi shape par purane rules permission-denied dete hain (is liye fallback banaya gaya hai, taake galat order par bhi room na toote). Console → Firestore → Rules → `firestore.rules` paste → Publish.
+
+**Tests (iss round):** audit suite 49/49 PASS (headless Chromium, 390px, in-memory Firestore stub); regression loopback-2 18/18, PeerJS fallback 14/14, loopback-1 22/31 (9 fails sandbox WebRTC ICE limits — pehle jaisa baseline); live Firebase SDK check 5/5 PASS (probe ok; nayi shape denied = re-publish zaroori; purani shape live kaam karti hai). Orphan: rooms/AUDIT-0934 (Console cleanup).
+
+**Rejected by standing clean decision (kabhi nahi banenge):** coins, pay-per-message/call, paid PK, paid gifts-for-money, stranger discovery / public room grid / random matching, levels/VIP, host Diamond cash-out, ads, Lucky Bags, paid entry effects. Clean alternatives: Dosti Points (free, cosmetic, local), free reactions, free fun PK, free gifts = reactions.
+
+**Backlog (precise):** 1-to-1 video call (call infra taiyar — video track + `<video>` elements add karne hain); DM photos/voice notes (Firebase Storage + rules + upload flow); Moments feed; Family/Club guilds; FCM notifications (service worker + VAPID); verification badge; scheduled rooms (SUGO mein bhi dedicated feature nahi — sirf recurring practice); guest reporting; TURN server (working TURN — ~20% strict-NAT calls ke liye); room recording; bade rooms (SFU/Agora).
 
 ---
 

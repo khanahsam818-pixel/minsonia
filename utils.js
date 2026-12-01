@@ -81,6 +81,33 @@ function timeAgo(date) {
   return d + ' din pehle';
 }
 
+/* Saaf Baat filter (30 Nov 2026 audit): gaali / gandi language par
+   message bhejne se pehle roko. List jaan-boojh kar chhoti aur sirf
+   saaf gaaliyon tak mehdood hai — aam Roman Urdu lafz (e.g. "kutta"
+   pyaar se kehna) galti se block na hon, is liye word-boundary match
+   hota hai. Ye client-side pehli line hai; report/block hi asal
+   moderation hai (server-side filter Phase 1b). */
+var BAD_WORDS = [
+  'madarchod', 'madar chod', 'behenchod', 'behen chod', 'bhenchod',
+  'chutiya', 'chutiye', 'chutia', 'lodu', 'lund', 'randi', 'randi',
+  'harami', 'haramzada', 'haramzadi', 'kutti', 'kuttiya',
+  'fuck', 'fucker', 'motherfucker', 'bitch', 'bastard', 'whore', 'slut'
+];
+
+function containsBadWords(text) {
+  var t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ') + ' ';
+  for (var i = 0; i < BAD_WORDS.length; i++) {
+    var w = BAD_WORDS[i];
+    if (w.indexOf(' ') !== -1) {
+      if (t.indexOf(' ' + w + ' ') !== -1) return true;
+    } else {
+      var re = new RegExp('(^|[^a-z])' + w + '([^a-z]|$)');
+      if (re.test(t)) return true;
+    }
+  }
+  return false;
+}
+
 if (typeof window !== 'undefined') {
   window.MinSoniaUtils = {
     escapeHtml: escapeHtml,
@@ -92,7 +119,9 @@ if (typeof window !== 'undefined') {
     makeShareCode: makeShareCode,
     formatTime: formatTime,
     toDate: toDate,
-    timeAgo: timeAgo
+    timeAgo: timeAgo,
+    containsBadWords: containsBadWords,
+    BAD_WORDS: BAD_WORDS
   };
 }
 
@@ -107,6 +136,8 @@ if (typeof module !== 'undefined' && module.exports) {
     makeShareCode: makeShareCode,
     formatTime: formatTime,
     toDate: toDate,
-    timeAgo: timeAgo
+    timeAgo: timeAgo,
+    containsBadWords: containsBadWords,
+    BAD_WORDS: BAD_WORDS
   };
 }

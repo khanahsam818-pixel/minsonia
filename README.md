@@ -4,7 +4,7 @@
 - **Sirf apne log** — room sirf wohi join kar sakta hai jiske paas invite link ho. Koi stranger nahi.
 - **No coins, no payments** — baat karna hamesha muft hai. Koi host spam nahi, koi top-up pressure nahi.
 - **Roman Urdu + English UI** — mobile-first, bade buttons, dark premium design.
-- **Kuch save nahi hota** — room band karte hi sab khatam. Koi recording nahi.
+- **Room ki baat-cheet save nahi hoti** — room band karte hi sab khatam. Koi recording nahi. (Sirf doston wali 1-to-1 chat save hoti hai — woh Firestore par hai, room ki baat kabhi save nahi hoti.)
 
 ## Features (MVP)
 
@@ -257,3 +257,32 @@ Ahsam ke phone par 3 retries bhi `(network)` par fail hue — `0.peerjs.com` usk
   - **Test-harness seekh:** puppeteer `page.click` fold se bahar (hidden ya `y<0`) button par `scrollIntoView` mein atak jata hai — in-room buttons par evaluate-click use karo; dobara join se pehle inputs saaf karo (warna code double ho jata hai); lock button sirf logged-in host ko dikhta hai (guest host ko nahi) — test mein fake logged-in user set karo.
 - **Honest limit:** VM par Firestore ke khilaf REAL WebRTC test nahi ho sakta (sandbox ICE block karta hai — control experiment se prove). **Asli proof Ahsam ke phone par room banana hai** (mobile data par — wahi net jahan PeerJS fail hota tha).
 - **Honest limit:** VM par Firestore ke khilaf REAL WebRTC test nahi ho sakta (headless Chromium gstatic tak nahi pahunchta — sandbox artifact). **Asli proof Ahsam ke phone par room banana hai** (mobile data par — wahi net jahan PeerJS fail hota tha).
+
+## Full audit + SUGO feature-parity (30 Nov 2026)
+
+Ahsam ne editor/advocate ki tarah full audit + SUGO comparison + "sem tu sem" interface/features (clean version) manga. Fresh SUGO research (v2.54.0, 24–25 Nov 2026) + multi-perspective audit ke baad ye round bana.
+
+**Audit findings (fixed):**
+- **Security — control messages par koi check nahi tha:** room ka koi bhi banda `host-mute`/`kick`/`room-lock`/`room-theme` bhej kar doosre ka mic band kar sakta, kick kar sakta ya lock badal sakta tha. Ab control messages sirf current host se maane jate hain (fromId transport se aata hai). Votes/roles bhi fromId se ginay jate hain (message ke andar ka peerId spoof ho sakta tha). `grant-seat` host-only hai.
+- **Security — participant doc ka `isHost` flag host ki source of truth tha:** koi bhi apni doc mein `isHost=true` likh kar Seat 1 + crown chura sakta tha. Ab sirf room doc ka `hostPid` host batata hai.
+- **Bug — `leaveRoom` mein 'bye' kabhi nahi milta tha:** `signalMode=null` ke BAAD broadcast hota tha, is liye Firestore mode mein PeerJS path leta tha (koi connection nahi). Ab pehle broadcast, phir cleanup.
+- **Bug — tile action buttons 26px the** (29 Nov ke 38px a11y fix ki regression). Ab tile par tap karne par khulte hain, 38px ke.
+- **Nit — lock button fold se ~106px bahar tha.** Pehle header row mein upar laaya — lekin test ne dikhaya ke masla scroll tha: landing par user Room Banao card tak neeche scroll kar ke aata hai, aur room khulne par wahi scroll position rehti thi. Ab `enterRoomUI` mein `window.scrollTo(0, 0)` hai — room khulte hi page upar, lock button viewport ke andar (test mein top 424px).
+- **Wording — README mein "Kuch save nahi hota" ghalat tha** (DMs save hoti hain). Ab saaf likha hai: room ki baat save nahi hoti, sirf 1-to-1 chat save hoti hai.
+- **Missing — password bhoolne par koi rasta nahi tha; naam badalne ka koi tareeqa nahi tha; DM mein "Seen" nahi dikhta tha; nayi DM par Chat tab par koi nishan nahi tha.** Sab add hue (password reset link, profile edit naam+bio, DM "Seen", Chat tab activity dot).
+- **Missing — mic toggle par koi feedback nahi; internet band hone par koi warning nahi; friend profiles ek-ek karke load hote the.** Sab fixed (toast, online/offline banner, parallel load).
+
+**Naye features (clean SUGO parity):**
+- **Roles:** listener (bina mic, sirf suno) + hand-raise + host/co-host "Seat do" — listener ban kar join karo, mic ki permission hi nahi maangi jati; seat milte hi mic chalu + renegotiation.
+- **Co-host:** host kisi ko co-host banaye (mute/kick kar sakta hai; lock/theme sirf host).
+- **Fun:** free PK (60s vote, winner +10 Dosti Points), Quiz (10 sawaal, 15s har sawaal, scoreboard), Polls (60s, live result + winner), Icebreakers (💡 Sawaal — random Roman Urdu sawaal), Music link share (YouTube link card).
+- **1-to-1 voice call (friends only):** caller room banata hai → DM se "📞CALL:CODE" invite → callee ke paas ringing modal (WebAudio ringtone, 30s timeout) → Accept par usi room mein join. Koi alag calls collection nahi — Firestore rules change nahi hote.
+- **Room history + favourites:** pichhle rooms ki list (sirf is browser mein) + ⭐ favourite, ek tap mein dobara join.
+- **Bad-words filter (client-side pehli line):** room chat + DM mein gaali par message bhejne se pehle roko, saaf wajah ke saath. Report/block hi asal moderation hai.
+
+**⚠️ Firestore rules dobara publish karni hongi** (naye fields `role`/`handRaised`/`coHostPid` — `firestore.rules` Console mein paste → Publish). Live check (real Firebase SDK, 30 Nov ~20:04 PKT) se prove hua: nayi shape par purane rules `permission-denied` dete hain, purani shape live kaam karti hai. **Deploy order: pehle rules publish karo, phir site files upload karo.** Agar site pehle live ho jaye to app khud purani shape par gir jati hai (`fsUseOldShape` fallback — room ban jata hai, lekin listener/co-host tab tak band rehte hain jab tak rules publish na hon). Cache-buster `?v=20261130e` (6 URLs).
+
+**Rejected (standing clean decision — kabhi nahi):** coins, pay-per-message/call, paid PK, paid gifts, stranger discovery / public room grid / random matching, levels/VIP, host cash-out, ads. SUGO research mein ye bhi saaf hua: scheduled rooms ki koi dedicated feature nahi hai (sirf recurring-hosting practice), aur host crown/throne + numeric room-ID + exact toolbar buttons sources se verify nahi hue — is liye structure/feel parity hai, proprietary art ki copy nahi.
+
+**Tests (iss round — headless Chromium, in-memory Firestore stub, real RTCPeerConnection, 390px, `tests/audit-30nov/test.js`): 49 PASS, 0 FAIL** — listener join (no seat, no mic), hand-raise, seat grant + mic, co-host appoint/mute/revoke, fake host-mute blocked (positive control: real host mute works), poll vote, quiz scoreboard, PK winner, icebreaker, bad-words block + clean message, tile expand 38px, lock button in viewport, room history, music card, mic feedback, no page errors. **Regression:** Firestore loopback-2 `tests/firestore-signalling/test2.js` 18/18 PASS; PeerJS fallback `tests/firestore-signalling/regression-peerjs.js` 14/14 PASS; loopback-1 `tests/firestore-signalling/test.js` 22/31 (9 fails pehle jaise hi sandbox WebRTC ICE limits hain — bare RTCPeerConnection control bhi stall hota hai, app bug nahi). **Live Firebase SDK check (`tests/audit-30nov/live-rules-check.js`): 5/5 PASS** — probe ok; nayi shape par purane rules permission-denied (re-publish zaroori hai, prove ho gaya); purani shape live kaam karti hai (fallback proof). Test auth user delete kar diya; orphan: rooms/AUDIT-0934 + participants/minsonia-AUDIT-0934-host (Console se delete karna hai).
+- ⚠️ VM par REAL WebRTC ICE nahi chalta (sandbox block — control experiment se prove) — data-channel/audio wale checks yahan pass nahi ho sakte; unka asli proof Ahsam ke phone par 2-phone test hai.

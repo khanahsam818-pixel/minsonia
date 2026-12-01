@@ -56,10 +56,10 @@ label:first-of-type { margin-top: 0; }
 <!-- Full stylesheet AFTER the critical CSS so it wins where they overlap -->
 <!-- ?v=... cache-buster: har deploy par version badhao taaki phone par purani
      cached file na chale (user ko lagta hai fix aaya hi nahi). -->
-<link rel="stylesheet" href="style.css?v=20261130d">
-<script src="peerjs.min.js?v=20261130d" defer></script>
-<script src="firebase-config.js?v=20261130d" defer></script>
-<script src="utils.js?v=20261130d" defer></script>
+<link rel="stylesheet" href="style.css?v=20261130e">
+<script src="peerjs.min.js?v=20261130e" defer></script>
+<script src="firebase-config.js?v=20261130e" defer></script>
+<script src="utils.js?v=20261130e" defer></script>
 </head>
 <body>
 
@@ -92,7 +92,7 @@ label:first-of-type { margin-top: 0; }
 <nav class="tabs" aria-label="Sections">
   <button id="tab-rooms" class="tab active" type="button">Rooms</button>
   <button id="tab-friends" class="tab" type="button">Dost <span id="friends-badge" class="count-badge hidden">0</span></button>
-  <button id="tab-chat" class="tab" type="button">Chat</button>
+  <button id="tab-chat" class="tab" type="button">Chat <span id="chat-tab-badge" class="count-badge dot-badge hidden" title="Nayi chat activity">●</span></button>
 </nav>
 
 <main>
@@ -111,6 +111,12 @@ label:first-of-type { margin-top: 0; }
     <p class="needs-firebase hidden hint center">Accounts abhi band hain — guest rooms use karo (neeche).</p>
 
     <p id="recent-room" class="hint center hidden">Aakhri room: <strong id="recent-room-code">—</strong> <button id="btn-rejoin" class="btn small ghost" type="button">Dobara Join Karo</button></p>
+
+    <div id="my-rooms" class="card hidden">
+      <h2>Mere Rooms</h2>
+      <p class="hint">Jin rooms mein gaye the — dobara join karo ya ⭐ favourite banao. Ye list sirf is phone/browser mein save hoti hai.</p>
+      <div id="my-rooms-list" class="my-rooms-list"></div>
+    </div>
 
     <div class="cards">
       <div class="card">
@@ -141,6 +147,7 @@ label:first-of-type { margin-top: 0; }
         <input id="join-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
         <label for="join-code">Room code</label>
         <input id="join-code" type="text" maxlength="16" placeholder="e.g. MEHFIL-1234" autocomplete="off" autocapitalize="characters" autocorrect="off">
+        <label class="check-row"><input id="join-listen-only" type="checkbox"> 🔇 Sirf sunna hai — bina mic ke join karo (baad mein haath utha kar seat maang sakte ho)</label>
         <button id="btn-join" class="btn primary" type="button">Join Karo</button>
         <p class="hint">Link se aaye ho? Code khud bhar gaya hoga — bas naam likho aur Join Karo dabao.</p>
       </div>
@@ -174,7 +181,11 @@ label:first-of-type { margin-top: 0; }
       <label for="auth-email">Email</label>
       <input id="auth-email" type="email" maxlength="80" placeholder="tumhara@email.com" autocomplete="email" autocapitalize="off" autocorrect="off">
       <label for="auth-password">Password</label>
-      <input id="auth-password" type="password" maxlength="64" placeholder="kam se kam 6 harf" autocomplete="current-password">
+      <div class="password-row">
+        <input id="auth-password" type="password" maxlength="64" placeholder="kam se kam 6 harf" autocomplete="current-password">
+        <button id="btn-toggle-password" class="btn small ghost" type="button" title="Password dikhao/chhupao">👁️</button>
+      </div>
+      <button id="btn-forgot-password" class="btn ghost linklike" type="button">Password bhool gaye?</button>
       <div id="signup-fields" class="hidden">
         <label for="auth-display-name">Tumhara naam</label>
         <input id="auth-display-name" type="text" maxlength="24" placeholder="e.g. Ahsam" autocomplete="off">
@@ -203,6 +214,17 @@ label:first-of-type { margin-top: 0; }
   <section id="screen-friends" class="screen hidden">
     <h1>Dost</h1>
     <p class="intro">Sirf apne log — username se dhoondo, ya invite link share karo. Koi random discovery nahi.</p>
+
+    <div class="card">
+      <h2>Meri Profile</h2>
+      <p class="hint">Naam aur bio doston ko dikhte hain. Username nahi badal sakta (ek dafa hi set hota hai).</p>
+      <label for="profile-name">Naam</label>
+      <input id="profile-name" type="text" maxlength="24" placeholder="Tumhara naam" autocomplete="off">
+      <label for="profile-bio">Bio (optional)</label>
+      <input id="profile-bio" type="text" maxlength="80" placeholder="e.g. Chai lover, cricket fan" autocomplete="off">
+      <button id="btn-save-profile" class="btn small" type="button">Profile Save Karo</button>
+      <p id="profile-status" class="status" role="status"></p>
+    </div>
 
     <div class="card">
       <h2>Dost Dhoondo</h2>
@@ -285,7 +307,9 @@ label:first-of-type { margin-top: 0; }
         <div id="room-avatars" class="room-avatars" aria-label="Room mein kaun hai"></div>
         <span id="room-count" class="badge">0 / 8</span>
         <span id="host-badge" class="badge hidden">Tum host ho</span>
+        <span id="cohost-badge" class="badge hidden">Tum co-host ho</span>
         <span id="lock-badge" class="badge lock-badge hidden">Locked — sirf friends</span>
+        <button id="btn-lock" class="btn small ghost hidden" type="button">Room Lock Karo</button>
       </div>
       <div id="room-theme-row" class="room-theme-row hidden">
         <span class="hint">Theme:</span>
@@ -294,14 +318,21 @@ label:first-of-type { margin-top: 0; }
         <button type="button" class="chip theme-chip" data-theme="mehfil">✨ Mehfil</button>
         <button type="button" class="chip theme-chip" data-theme="garage">🏎️ Garage</button>
       </div>
-      <div class="room-head-btns">
-        <button id="btn-lock" class="btn small ghost hidden" type="button">Room Lock Karo</button>
-      </div>
     </div>
 
     <p id="room-status" class="status" role="status"></p>
 
     <div id="participants" class="participants" aria-live="polite"></div>
+
+    <div id="listeners-block" class="listeners-block hidden">
+      <p class="listeners-title">👂 Sunne wale (<span id="listeners-count">0</span>) — seat par nahi, sirf sun rahe hain</p>
+      <div id="listeners-row" class="listeners-row"></div>
+    </div>
+
+    <div id="listener-bar" class="listener-bar hidden">
+      <span class="hint">Tum listener ho — mic band hai, sirf sun rahe ho.</span>
+      <button id="btn-raise-hand" class="btn small" type="button">🙋 Haath Uthao — bolna hai</button>
+    </div>
 
     <p id="room-empty-hint" class="hint center hidden">Abhi tum akele ho — <button id="btn-empty-invite" class="link-btn" type="button">Invite dabao</button> aur doston ko WhatsApp par bhejo.</p>
 
@@ -310,6 +341,25 @@ label:first-of-type { margin-top: 0; }
     <div id="room-toast" class="room-toast hidden" aria-live="polite"></div>
 
     <div id="chat-panel" class="chat-panel">
+      <div class="fun-row" id="fun-row">
+        <button id="btn-icebreaker" class="btn tiny" type="button" title="Koi sawaal sab ko bhejo — baat-cheet shuru karo">💡 Sawaal</button>
+        <button id="btn-music" class="btn tiny" type="button" title="YouTube gaane ka link sab ko bhejo — sab ek saath suno">🎵 Gaana</button>
+        <button id="btn-poll" class="btn tiny host-only hidden" type="button" title="Poll banao — sab vote karenge">📊 Poll</button>
+        <button id="btn-quiz" class="btn tiny host-only hidden" type="button" title="Quiz shuru karo — 10 sawaal, scoreboard">🎯 Quiz</button>
+        <button id="btn-pk" class="btn tiny host-only hidden" type="button" title="Do doston ke beech fun PK — 60 second, vote se winner">⚔️ PK</button>
+      </div>
+      <div id="poll-composer" class="composer hidden">
+        <input id="poll-q" type="text" maxlength="80" placeholder="Poll ka sawaal…" autocomplete="off">
+        <input id="poll-opts" type="text" maxlength="120" placeholder="Options — comma se alag karo, e.g. Chai, Coffee, Lassi" autocomplete="off">
+        <button id="btn-poll-start" class="btn small" type="button">Poll Shuru Karo</button>
+      </div>
+      <div id="pk-composer" class="composer hidden">
+        <label for="pk-a">PK: pehla dost</label>
+        <select id="pk-a"></select>
+        <label for="pk-b">PK: doosra dost</label>
+        <select id="pk-b"></select>
+        <button id="btn-pk-start" class="btn small" type="button">PK Shuru Karo (60 second)</button>
+      </div>
       <div id="chat-messages" class="chat-messages"></div>
       <div class="chat-input-row">
         <input id="chat-input" type="text" maxlength="500" placeholder="Message likho…" autocomplete="off">
@@ -359,6 +409,18 @@ label:first-of-type { margin-top: 0; }
 </div>
 
 <!-- ============ REPORT MODAL ============ -->
+<div id="call-modal" class="modal hidden" role="dialog" aria-label="Aane wali call">
+  <div class="modal-card">
+    <h2>📞 Call aa rahi hai</h2>
+    <p><strong id="call-from-name">Koi dost</strong> tumhe call kar raha hai.</p>
+    <p class="hint">Accept karte hi uske room mein join ho jao ge — awaz wahan chalegi.</p>
+    <div class="modal-btns">
+      <button id="btn-call-accept" class="btn primary" type="button">Accept Karo</button>
+      <button id="btn-call-decline" class="btn danger" type="button">Decline</button>
+    </div>
+  </div>
+</div>
+
 <div id="report-modal" class="modal hidden" role="dialog" aria-label="Report karo">
   <div class="modal-card">
     <h2>Report Karo</h2>
@@ -383,7 +445,7 @@ label:first-of-type { margin-top: 0; }
   <p>MinSonia — free aur clean. Koi coins nahi, koi stranger nahi, koi recording nahi. 16+ ke liye hai.</p>
 </footer>
 
-<script src="app.js?v=20261130d"></script>
-<script type="module" src="firebase-app.js?v=20261130d"></script>
+<script src="app.js?v=20261130e"></script>
+<script type="module" src="firebase-app.js?v=20261130e"></script>
 </body>
 </html>
